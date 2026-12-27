@@ -420,7 +420,7 @@ def start_trace(name: str, *, trace_id: str | None = None,
 
 
 @contextmanager
-def start_span(name: str, input_data: dict[str, Any] | None = None,
+def _record_span(name: str, input_data: dict[str, Any] | None = None,
                *, settings=None):
     """Record one stage span inside the active trace.
 
@@ -431,7 +431,9 @@ def start_span(name: str, input_data: dict[str, Any] | None = None,
     """
     ctx = _active_trace.get()
     if ctx is None:
-        if not trace_store.enabled and _get_client(settings) is None:
+        local_enabled = (settings.trace_enabled if settings is not None and
+                         hasattr(settings, "trace_enabled") else trace_store.enabled)
+        if not local_enabled and _get_client(settings) is None:
             yield SpanHandle()
             return
         with start_trace(name, input_data=input_data, settings=settings):
@@ -481,3 +483,13 @@ def start_span(name: str, input_data: dict[str, Any] | None = None,
                 )
             except Exception as exc:
                 log.warning("Langfuse child span end failed: %s", exc)
+
+
+@contextmanager
+def start_span(name: str, input_data: dict[str, Any] | None = None, *, settings=None):
+    """Record local spans and optionally forward a span to OpenTelemetry."""
+    from app.observability import otel_span
+
+    with otel_span(name):
+        with _record_span(name, input_data, settings=settings) as handle:
+            yield handle

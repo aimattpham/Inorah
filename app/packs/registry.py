@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from app import rag
 from app.agent.agent import AgentResult
+from app.agent.multi import review_draft_compliance
 from app.audit import AuditLog, sha256_text
 from app.config import Settings
 from app.ingestion.loaders import SUPPORTED_SUFFIXES
@@ -177,7 +178,7 @@ PACK_SPECS: dict[str, DomainPackSpec] = {
     ),
     "banking": DomainPackSpec(
         name="banking",
-        title="Retail Banking & Dispute Operations",
+        title="FinTech & Insurance Ops (Reg E, Wires & Claims)",
         domain="financial_services",
         description=(
             "Regulation E debit/ACH disputes, domestic Fedwire cutoffs and "
@@ -190,11 +191,12 @@ PACK_SPECS: dict[str, DomainPackSpec] = {
             "You are Inorah Banking Operations Assistant. Answer ONLY from the "
             "approved banking policy excerpts provided, citing every claim "
             "with [1], [2]. Keep dollar limits, Regulation E windows, and "
-            "cutoff times exact; never invent rates or waive security controls."
+            "cutoff times exact; never invent rates or waive security controls. Treat "
+            "insurance SOP thresholds as demonstration policy, and never auto-deny claims."
         ),
         categories=(
             "reg_e_dispute", "wire_transfer", "card_fraud_freeze",
-            "overdraft_fees", "banking_general",
+            "overdraft_fees", "insurance_claim", "siu_escalation", "banking_general",
         ),
         action_tool_name="banking.open_dispute_case",
         action_tool_description=(
@@ -203,12 +205,14 @@ PACK_SPECS: dict[str, DomainPackSpec] = {
         ),
         classify_fn=_keyword_classify(
             [
+                ("siu_escalation", ("siu", "commercial auto claim", "insurance fraud", "special investigations")),
+                ("insurance_claim", ("claim", "coverage", "deductible", "policyholder")),
                 ("reg_e_dispute", ("dispute", "unauthorized", "reg e", "regulation e", "provisional", "ach")),
                 ("wire_transfer", ("wire", "fedwire", "cutoff", "beneficiary", "callback")),
                 ("card_fraud_freeze", ("freeze", "stolen", "lost card", "replacement", "pan", "fraud")),
                 ("overdraft_fees", ("overdraft", "cushion", "nsf", "grace", "negative balance")),
             ],
-            urgent_terms=("stolen", "unauthorized", "fraud", "wire", "urgent"),
+            urgent_terms=("stolen", "unauthorized", "fraud", "wire", "urgent", "siu"),
             default_category="banking_general",
         ),
     ),
@@ -347,6 +351,7 @@ class PackRuntime:
         approve: bool = False,
         actor: str = "api",
         requested_tool: str | None = None,
+        expected_draft_sha256: str | None = None,
     ) -> AgentResult:
         """Run the governed classify -> retrieve -> draft -> gate -> scoped act loop."""
         with start_span(f"pack.{self.spec.name}.ticket", {
@@ -413,8 +418,34 @@ class PackRuntime:
                 )
                 steps.append("draft: provider unavailable; used cited excerpt")
 
-            if not approve:
-                steps.append("approval gate: NOT approved — no action taken")
+            citations = rag.extract_citations(draft, kept)
+            with start_span("pack.compliance", {"pack": self.spec.name},
+                            settings=self.settings) as review_span:
+                verdict = review_draft_compliance(
+                    draft, evidence_count=len(kept), gaps=[], pack=self.spec.name,
+                )
+                review_span.set_output(passed=verdict.passed, reason=verdict.reason)
+            steps.append(f"compliance review: {verdict.reason}")
+            if not verdict.passed:
+                out = AgentResult(
+                    category=category, priority=priority, draft=draft,
+                    sources=sources, status="blocked_by_compliance",
+                    action=None, steps=steps, compliance=verdict.to_dict(),
+                    citations=citations,
+                )
+                self._audit_run(title, body, approve, actor, out, tool=None)
+                span.set_output(status="blocked_by_compliance", category=category)
+                return out
+
+            draft_changed = (
+                expected_draft_sha256 is not None
+                and expected_draft_sha256 != sha256_text(draft)
+            )
+            if not approve or draft_changed:
+                steps.append(
+                    "approval gate: draft changed; review again before approval"
+                    if draft_changed else "approval gate: NOT approved — no action taken"
+                )
                 out = AgentResult(
                     category=category,
                     priority=priority,
@@ -423,6 +454,8 @@ class PackRuntime:
                     status="awaiting_approval",
                     action=None,
                     steps=steps,
+                    compliance=verdict.to_dict(),
+                    citations=citations,
                 )
                 self._audit_run(title, body, False, actor, out, tool=None)
                 span.set_output(status="awaiting_approval", category=category)
@@ -452,6 +485,8 @@ class PackRuntime:
                 status="acted",
                 action=action,
                 steps=steps,
+                compliance=verdict.to_dict(),
+                citations=citations,
             )
             self._audit_run(title, body, True, actor, out, tool=tool_to_call)
             span.set_output(status="acted", category=category, tool=tool_to_call)

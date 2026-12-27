@@ -14,11 +14,9 @@ production storage path:
 4. The data survives a brand new store instance, i.e. it lives in
    Postgres, not in process memory.
 
-Requirements: a reachable Postgres with the pgvector image running, e.g.
-`docker compose up -d db` from the repo root. The connection URL comes
-from INORAH_TEST_DATABASE_URL, defaulting to the compose database on
-localhost. If Postgres is unreachable, every test here SKIPS, so the
-normal offline run stays green.
+Requirements: set INORAH_TEST_DATABASE_URL to a reachable, disposable
+Postgres database with pgvector. These tests delete all rows in chunks.
+Without an explicit URL or a reachable database, the tests are skipped.
 
 Embedder note: FakeEmbedder defaults to dim=1024, but the chunks table
 column is vector(384) (the real embedder's size). These tests construct
@@ -36,15 +34,15 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-DATABASE_URL = os.environ.get(
-    "INORAH_TEST_DATABASE_URL",
-    "postgresql+psycopg://inorah:inorah@localhost:5432/inorah",
-)
+# These tests delete rows. Require an explicitly designated disposable database.
+DATABASE_URL = os.environ.get("INORAH_TEST_DATABASE_URL", "")
 KB_DIR = PROJECT_ROOT / "data" / "sample_kb"
 EMBEDDING_DIM = 384
 
 
 def _postgres_reachable() -> bool:
+    if not DATABASE_URL:
+        return False
     try:
         from sqlalchemy import text
 
@@ -61,7 +59,7 @@ def _postgres_reachable() -> bool:
 
 pytestmark = pytest.mark.skipif(
     not _postgres_reachable(),
-    reason="Postgres not reachable (start it with: docker compose up -d db)",
+    reason="Set INORAH_TEST_DATABASE_URL to a reachable disposable pgvector database",
 )
 
 

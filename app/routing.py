@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 
 from app.config import Settings
 from app.logging_config import get_logger
+from app.observability import metrics
 from app.providers.base import ProviderError, ProviderNotConfigured
 from app.providers.factory import provider_chain
 from app.tracing import start_span
@@ -155,6 +156,7 @@ class Router:
                     errors.append(msg)
                     continue
                 model_name = getattr(provider, "model", "")
+                started = time.perf_counter()
                 try:
                     with start_span(f"provider.{provider.name}",
                                     {"model": model_name},
@@ -168,13 +170,25 @@ class Router:
                             response_chars=len(text),
                         )
                 except ProviderError as exc:
+                    metrics.llm(provider.name, model_name, time.perf_counter() - started, "error")
                     self._failed(provider.name, exc)
                     errors.append(f"{provider.name}: {exc}")
                     continue
                 except Exception as exc:  # a provider bug must degrade
+                    metrics.llm(provider.name, model_name, time.perf_counter() - started, "error")
                     self._failed(provider.name, exc)
                     errors.append(f"{provider.name}: unexpected error: {exc}")
                     continue
+                usage = provider.last_usage
+                if not usage or any(usage.get(k) is None for k in ("prompt_tokens", "completion_tokens")):
+                    usage = {
+                        "prompt_tokens": len((prompt + " " + (system or "")).split())
+                        if not usage or usage.get("prompt_tokens") is None else usage["prompt_tokens"],
+                        "completion_tokens": len(text.split())
+                        if not usage or usage.get("completion_tokens") is None else usage["completion_tokens"],
+                        "estimated": True,
+                    }
+                metrics.llm(provider.name, model_name, time.perf_counter() - started, "success", usage)
                 health_registry.record_success(provider.name)
                 log.info("provider %s answered in %d ms",
                          provider.name, latency_ms)

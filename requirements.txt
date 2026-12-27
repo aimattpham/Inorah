@@ -24,3 +24,10 @@ langfuse>=2.0,<3.0
 
 # Tests
 pytest>=8.0,<9.0
+
+# Production schema migrations and metrics
+alembic>=1.13,<2.0
+prometheus-client>=0.20,<1.0
+# Optional OTLP/HTTP export is enabled only with an endpoint configured.
+opentelemetry-sdk>=1.24,<2.0
+opentelemetry-exporter-otlp-proto-http>=1.24,<2.0

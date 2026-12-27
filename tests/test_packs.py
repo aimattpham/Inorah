@@ -8,7 +8,13 @@ def test_packs_catalog_lists_all_four_domains(client):
     by_name = {p["name"]: p for p in resp.json()["packs"]}
     assert {"support", "hospital", "banking", "music"} <= set(by_name)
     assert by_name["hospital"]["documents"] == 4
-    assert by_name["banking"]["documents"] == 4
+    assert by_name["banking"]["documents"] == 6
+    from pathlib import Path
+    banking = Path(__file__).resolve().parents[1] / "data/packs/banking"
+    assert {"card-disputes-reg-e.md", "card-freeze-and-fraud-alerts.md",
+            "overdraft-and-fee-schedule.md", "wire-transfers-and-limits.md"} <= {
+                p.name for p in banking.glob("*.md")
+            }
     assert by_name["music"]["documents"] == 4
 
 

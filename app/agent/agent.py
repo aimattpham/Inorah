@@ -20,6 +20,7 @@ from app.connectors.slack_client import SlackClient
 from app.logging_config import get_logger
 from app.providers.base import ProviderError
 from app.providers.factory import generate_with_fallback
+from app.rag import Citation
 from app.retrieval.search import HybridSearcher
 from app.tools import (
     AgentToolPolicy,
@@ -44,6 +45,8 @@ class AgentResult:
     status: str = "awaiting_approval"   # awaiting_approval | acted | no_evidence
     action: dict | None = None
     steps: list[str] = field(default_factory=list)
+    compliance: dict | None = None
+    citations: list[Citation] = field(default_factory=list)
 
 
 class SupportAgent:

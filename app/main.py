@@ -14,21 +14,23 @@ from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response as PlainResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import rag, summarize
+from app.observability import ObservabilityMiddleware, metrics
 from app.agent.agent import SupportAgent
 from app.agent.classify import classify_ticket
 from app.agent.classify_llm import classify_ticket_llm
 from app.agent.multi import MultiAgentCoordinator
 from app.agent.research import ResearchAgent
-from app.audit import AuditLog
+from app.audit import sha256_text, AuditLog
 from app.cache import AnswerCache, ResponseCache
 from app.config import Settings
 from app.connectors.zendesk import (
@@ -138,6 +140,7 @@ class MultiAgentRequest(BaseModel):
         description="When true, compliance vetoes partial-coverage answers that left sub-question gaps.",
     )
     actor: str = Field(default="")
+    expected_draft_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class ResearchRequest(BaseModel):
@@ -159,6 +162,7 @@ class PackTicketRequest(BaseModel):
         description="Human approval required before the pack's action tool runs.",
     )
     actor: str = Field(default="")
+    expected_draft_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     requested_tool: str | None = Field(
         default=None,
         description="Optional override tool name (must still pass pack tool scope).",
@@ -174,6 +178,7 @@ def create_app(settings: Settings | None = None,
     setup_logging()
     settings = settings or Settings.from_env()
 
+    storage_fallback = False
     if store is None:
         if os.environ.get("INORAH_STORE", "").lower() == "memory":
             store = InMemoryStore()
@@ -187,6 +192,7 @@ def create_app(settings: Settings | None = None,
                     "store. Set INORAH_STORE=memory to silence this.", exc,
                 )
                 store = InMemoryStore()
+                storage_fallback = True
     if embedder is None:
         embedder = (FakeEmbedder() if os.environ.get("INORAH_EMBEDDER") == "fake"
                     else get_embedder(settings))
@@ -235,8 +241,13 @@ def create_app(settings: Settings | None = None,
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        try:
+            chunk_count = store.count()
+        except Exception as exc:
+            log.warning("Store unavailable at startup (%s)", type(exc).__name__)
+            chunk_count = -1
         if (
-            store.count() == 0
+            chunk_count == 0
             and not os.environ.get("PYTEST_CURRENT_TEST")
             and os.path.isdir("data/sample_kb")
         ):
@@ -248,7 +259,7 @@ def create_app(settings: Settings | None = None,
             except Exception as exc:
                 log.warning("Auto-ingest of data/sample_kb skipped: %s", exc)
         log.info("Inorah starting (provider=%s, chunks=%d)",
-                 settings.llm_provider, store.count())
+                 settings.llm_provider, chunk_count)
         yield
 
     app = FastAPI(title="Inorah — Enterprise AI Governance & Command Center",
@@ -264,6 +275,7 @@ def create_app(settings: Settings | None = None,
         expose_headers=["X-Trace-Id", "X-Cache"],
     )
     app.state.settings = settings
+    app.state.storage_fallback = storage_fallback
     app.state.store = store
     app.state.searcher = searcher
     app.state.agent = agent
@@ -280,8 +292,10 @@ def create_app(settings: Settings | None = None,
     )
     app.state.trace_store = trace_store
 
+    app.add_middleware(ObservabilityMiddleware)
+
     _UNTRACED_PATHS = {
-        "/health", "/usage", "/routing", "/traces", "/evals", "/audit",
+        "/health", "/healthz", "/readyz", "/metrics", "/usage", "/routing", "/traces", "/evals", "/audit",
         "/tools", "/packs", "/docs", "/openapi.json", "/redoc",
     }
 
@@ -314,6 +328,34 @@ def create_app(settings: Settings | None = None,
             return response
 
     # ------------------------------------------------------------------
+    @app.get("/healthz", include_in_schema=False)
+    def liveness() -> dict:
+        """Process liveness, independent of external services."""
+        return {"status": "ok"}
+
+    @app.get("/readyz", include_in_schema=False)
+    def readiness() -> dict:
+        """Check the active store and basic runtime configuration."""
+        try:
+            if storage_fallback:
+                raise RuntimeError("Postgres unavailable")
+            if not (settings.chunk_size > settings.chunk_overlap >= 0):
+                raise ValueError("Invalid chunk configuration")
+            if settings.embedding_dim != 384:
+                raise ValueError("Embedding dimension does not match schema")
+            from app.providers.factory import provider_chain
+            if not any(p.is_configured() for p in provider_chain(settings)):
+                raise ValueError("No configured LLM provider")
+            store.count()
+        except Exception as exc:
+            log.warning("Readiness check failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Not ready") from exc
+        return {"status": "ready"}
+
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics():
+        return PlainResponse(content=metrics.render(), media_type="text/plain; version=0.0.4")
+
     @app.get("/health")
     def health() -> dict:
         return {
@@ -405,7 +447,8 @@ def create_app(settings: Settings | None = None,
             "latency_ms": response.latency_ms,
             "citations": [
                 {"source": c.source, "chunk_id": c.chunk_id,
-                 "snippet": c.snippet}
+                 "snippet": c.snippet, "number": c.number,
+                 "cosine": c.cosine, "text": c.text}
                 for c in response.citations
             ],
         }
@@ -429,6 +472,7 @@ def create_app(settings: Settings | None = None,
                 approve=payload.approve,
                 actor=actor_id,
                 requested_tool=payload.requested_tool,
+                expected_draft_sha256=payload.expected_draft_sha256,
             )
         except ToolPermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -440,9 +484,12 @@ def create_app(settings: Settings | None = None,
             "priority": result.priority,
             "draft": result.draft,
             "sources": result.sources,
+            "citations": [asdict(c) for c in result.citations],
             "status": result.status,
             "action": result.action,
             "steps": result.steps,
+            "compliance": result.compliance,
+            "draft_sha256": sha256_text(result.draft),
         }
 
     @app.get("/tools", dependencies=[Depends(require_key)])
@@ -642,7 +689,8 @@ def create_app(settings: Settings | None = None,
             "latency_ms": turn.latency_ms,
             "citations": [
                 {"source": c.source, "chunk_id": c.chunk_id,
-                 "snippet": c.snippet}
+                 "snippet": c.snippet, "number": c.number,
+                 "cosine": c.cosine, "text": c.text}
                 for c in turn.citations
             ],
             "audio_wav_base64": turn.audio_wav_base64,
@@ -681,7 +729,8 @@ def create_app(settings: Settings | None = None,
             "latency_ms": response.latency_ms,
             "citations": [
                 {"source": c.source, "chunk_id": c.chunk_id,
-                 "snippet": c.snippet}
+                 "snippet": c.snippet, "number": c.number,
+                 "cosine": c.cosine, "text": c.text}
                 for c in response.citations
             ],
         }
@@ -785,6 +834,7 @@ def create_app(settings: Settings | None = None,
                 approve=payload.approve,
                 strict_complete=payload.strict_complete,
                 actor=actor_id,
+                expected_draft_sha256=payload.expected_draft_sha256,
             )
         except ToolPermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -797,7 +847,9 @@ def create_app(settings: Settings | None = None,
             "priority": result.priority,
             "status": result.status,
             "draft": result.draft,
+            "draft_sha256": sha256_text(result.draft),
             "sources": result.sources,
+            "citations": [asdict(c) for c in result.citations],
             "gaps": result.gaps,
             "compliance": result.compliance.to_dict(),
             "handoffs": [h.to_dict() for h in result.handoffs],
@@ -847,7 +899,8 @@ def create_app(settings: Settings | None = None,
             "gaps": result.gaps,
             "citations": [
                 {"source": c.source, "chunk_id": c.chunk_id,
-                 "snippet": c.snippet}
+                 "snippet": c.snippet, "number": c.number,
+                 "cosine": c.cosine, "text": c.text}
                 for c in result.citations
             ],
         }

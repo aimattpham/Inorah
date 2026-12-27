@@ -1,79 +1,88 @@
-import { useState, useRef } from "react";
+import { useRef, useState } from "react";
 import type { FormEvent } from "react";
-import {
-  Search,
-  Sparkles,
-  Mic,
-  AlertTriangle,
-  FileText,
-  Send,
-  Volume2,
-  CheckCircle2,
-  RefreshCw,
-  HelpCircle,
-} from "lucide-react";
-import {
-  askPack,
-  runResearch,
-  voiceAsk,
-  type ApiEnvelope,
-  type AskResponse,
-  type Citation,
-  type ResearchResponse,
-  type VoiceAskResponse,
-} from "../api";
+import { AlertTriangle, CheckCircle2, FileText, Mic, Search, Send, ShieldAlert, Sparkles, Volume2 } from "lucide-react";
+import { askPack, runResearch, voiceAsk, type AskResponse, type Citation, type ResearchResponse, type VoiceAskResponse } from "../api";
 import { getPackMeta } from "../packMeta";
 
 type CopilotMode = "ask" | "research" | "voice";
-
 interface CopilotViewProps {
   activePack: string;
   onTraceCaptured: (traceId: string | null, cacheStatus: string | null) => void;
 }
-
 interface CopilotEntry {
   id: string;
   mode: CopilotMode;
-  pack: string;
   question: string;
-  ask?: AskResponse;
+  payload?: AskResponse | ResearchResponse | VoiceAskResponse;
   research?: ResearchResponse;
   voice?: VoiceAskResponse;
   error?: string;
 }
 
-function CitationChip({
-  index,
-  citation,
-  selected,
-  onClick,
-}: {
-  index: number;
-  citation: Citation;
-  selected: boolean;
-  onClick: () => void;
+function AnswerText({ text, citations, select }: {
+  text: string; citations: Citation[]; select: (index: number) => void;
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={selected}
-      title={`Inspect citation ${index + 1}: ${citation.source}`}
-      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] transition ${
-        selected
-          ? "border-[var(--accent-line)] bg-[var(--accent-soft)] text-[var(--accent)]"
-          : "border-[var(--line)] bg-[var(--surface-2)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-      }`}
-    >
-      <span className="text-[var(--accent)]">[{index + 1}]</span>
-      <span className="max-w-[160px] truncate">{citation.source}</span>
-      {typeof citation.cosine === "number" && (
-        <span className="text-[10px] text-[var(--muted)]">
-          {citation.cosine.toFixed(2)}
-        </span>
-      )}
-    </button>
-  );
+  return <div className="whitespace-pre-wrap text-sm leading-7 text-[var(--ink)]">
+    {text.split(/(\[\d+\])/g).map((part, index) => {
+      const match = /^\[(\d+)\]$/.exec(part);
+      const number = match ? Number(match[1]) : 0;
+      const citationIndex = citations.findIndex((c, i) => (c.number ?? i + 1) === number);
+      return number > 0 && citationIndex >= 0
+        ? <button key={index} type="button" className="citation-pill mx-0.5" onClick={() => select(citationIndex)} aria-label={`Inspect citation ${number}`}>{number}</button>
+        : <span key={index}>{part}</span>;
+    })}
+  </div>;
+}
+
+function ResultCard({ entry }: { entry: CopilotEntry }) {
+  const [selected, setSelected] = useState<number | null>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
+  const payload = entry.payload;
+  const citations = payload?.citations ?? [];
+  const citation = selected !== null ? citations[selected] : null;
+  function select(index: number) {
+    setSelected(index);
+    window.setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 0);
+  }
+  return <article className="workspace-card rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
+    <div className="mb-4">
+      <p className="workspace-kicker">{entry.mode === "ask" ? "Citation RAG" : entry.mode === "research" ? "Deep research" : "Voice response"}</p>
+      <h2 className="mt-1 text-base font-semibold text-[var(--ink)]">{entry.question}</h2>
+    </div>
+    {entry.error && <div role="alert" className="result-banner rounded-lg border border-[var(--danger-line)] bg-[var(--danger-soft)] p-3 text-sm text-[var(--danger)]"><AlertTriangle className="h-4 w-4 shrink-0" />{entry.error}</div>}
+    {payload && <div className="space-y-4">
+      <div className={`result-banner rounded-lg border p-3 ${payload.refused ? "border-[var(--danger-line)] bg-[var(--danger-soft)] text-[var(--danger)]" : "border-[var(--success-line)] bg-[var(--success-soft)] text-[var(--success)]"}`}>
+        {payload.refused ? <ShieldAlert className="h-5 w-5 shrink-0" /> : <CheckCircle2 className="h-5 w-5 shrink-0" />}
+        <div className="min-w-0">
+          <p className="text-sm font-semibold">{payload.refused ? "Governed Refusal" : "Grounded Answer"}</p>
+          <p className="text-xs">{payload.refused ? "The available policy evidence did not support a reliable answer. The system declined to invent one." : `${citations.length} cited source chunk${citations.length === 1 ? "" : "s"}`}</p>
+        </div>
+        <div className="ml-auto flex flex-wrap gap-1 text-xs"><span className="rounded-full border border-current px-2 py-1">{payload.provider ?? "Provider unavailable"}</span>{payload.latency_ms != null && <span className="rounded-full border border-current px-2 py-1">{payload.latency_ms} ms</span>}</div>
+      </div>
+      <AnswerText text={payload.answer} citations={citations} select={select} />
+      {entry.research && <div className="space-y-3">
+        <div className="rounded-lg border border-[var(--line)] p-3">
+          <h3 className="mb-2 text-sm font-semibold text-[var(--ink)]">Research questions</h3>
+          <ul className="space-y-2">{entry.research.subquestions.map((q, i) => <li key={i} className="flex flex-wrap justify-between gap-2 text-xs text-[var(--ink-2)]"><span>{q.question}</span><span className="font-semibold">{q.covered ? "Covered" : "Uncovered"}</span></li>)}</ul>
+        </div>
+        {entry.research.gaps.map((gap, i) => <div key={i} className="result-banner rounded-lg border border-[var(--warning-line)] bg-[var(--warning-soft)] p-3 text-xs text-[var(--warning)]"><AlertTriangle className="h-4 w-4 shrink-0" /><div><p className="font-semibold">Uncovered evidence gap</p><p>{gap}</p></div></div>)}
+      </div>}
+      {entry.voice && <div className="space-y-2 rounded-lg border border-[var(--line)] p-3">
+        <p className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]"><Volume2 className="h-4 w-4" />Voice response</p>
+        {entry.voice.audio_wav_base64 && <audio controls className="w-full" src={`data:audio/wav;base64,${entry.voice.audio_wav_base64}`} />}
+        {entry.voice.spoken_answer && <p className="text-xs text-[var(--muted)]">{entry.voice.spoken_answer}</p>}
+      </div>}
+      {citations.length > 0 && <section className="space-y-2 border-t border-[var(--line)] pt-3">
+        <h3 className="flex items-center gap-2 text-xs font-semibold text-[var(--muted)]"><FileText className="h-4 w-4" />Retrieved policy evidence</h3>
+        <div className="flex flex-wrap gap-2">{citations.map((c, i) => <button key={`${c.chunk_id}-${i}`} type="button" className="citation-pill" aria-pressed={selected === i} onClick={() => select(i)}>{c.number ?? i + 1} · {c.source}</button>)}</div>
+        {citation && <div ref={detailRef} className="citation-detail rounded-lg border border-[var(--accent-line)] bg-[var(--surface-2)] p-3">
+          <p className="break-all text-xs font-semibold text-[var(--accent)]">{citation.source}</p>
+          <p className="mt-1 break-all text-xs text-[var(--muted)]">{citation.chunk_id}{typeof citation.cosine === "number" ? ` · cosine ${citation.cosine.toFixed(4)}` : ""}</p>
+          <p className="mt-2 text-sm leading-6 text-[var(--ink-2)]">{citation.text ?? citation.snippet}</p>
+        </div>}
+      </section>}
+    </div>}
+  </article>;
 }
 
 export function CopilotView({ activePack, onTraceCaptured }: CopilotViewProps) {
@@ -81,392 +90,52 @@ export function CopilotView({ activePack, onTraceCaptured }: CopilotViewProps) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [entries, setEntries] = useState<CopilotEntry[]>([]);
-  const [selectedCitation, setSelectedCitation] = useState<{
-    entryId: string;
-    index: number;
-  } | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-
   const meta = getPackMeta(activePack);
-
   async function submitQuestion(raw: string) {
     const question = raw.trim();
     if (!question || busy) return;
-    setInput("");
+    setInput(question);
     setBusy(true);
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     try {
       if (mode === "ask") {
-        const env: ApiEnvelope<AskResponse> = await askPack(activePack, question);
+        const env = await askPack(activePack, question);
         onTraceCaptured(env.traceId, env.cacheStatus);
-        setEntries((prev) => [
-          { id, mode, pack: activePack, question, ask: env.data },
-          ...prev,
-        ]);
-        if (env.data.citations.length > 0) {
-          setSelectedCitation({ entryId: id, index: 0 });
-        }
+        setEntries(prev => [{ id, mode, question, payload: env.data }, ...prev]);
       } else if (mode === "research") {
-        const env: ApiEnvelope<ResearchResponse> = await runResearch(
-          question,
-          activePack,
-        );
+        const env = await runResearch(question, activePack);
         onTraceCaptured(env.traceId, env.cacheStatus);
-        setEntries((prev) => [
-          { id, mode, pack: activePack, question, research: env.data },
-          ...prev,
-        ]);
-        if (env.data.citations.length > 0) {
-          setSelectedCitation({ entryId: id, index: 0 });
-        }
+        setEntries(prev => [{ id, mode, question, payload: env.data, research: env.data }, ...prev]);
       } else {
-        const env: ApiEnvelope<VoiceAskResponse> = await voiceAsk(
-          question,
-          activePack,
-          true,
-        );
+        const env = await voiceAsk(question, activePack, true);
         onTraceCaptured(env.traceId, env.cacheStatus);
-        setEntries((prev) => [
-          { id, mode, pack: activePack, question, voice: env.data },
-          ...prev,
-        ]);
-        if (env.data.citations.length > 0) {
-          setSelectedCitation({ entryId: id, index: 0 });
-        }
+        setEntries(prev => [{ id, mode, question, payload: env.data, voice: env.data }, ...prev]);
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setEntries((prev) => [
-        { id, mode, pack: activePack, question, error: msg },
-        ...prev,
-      ]);
-    } finally {
-      setBusy(false);
-    }
+      setEntries(prev => [{ id, mode, question, error: err instanceof Error ? err.message : "Unable to contact the backend." }, ...prev]);
+    } finally { setBusy(false); }
   }
-
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    void submitQuestion(input);
-  }
-
-  return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
-      {/* Section Header + Mode Switcher */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="eyebrow mb-1">Workspace / Copilot</p>
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--ink)]">
-            Citation Copilot
-          </h1>
-          <p className="text-xs text-[var(--muted)]">
-            Scoped to{" "}
-            <span className="font-medium text-[var(--accent)]">{meta.shortLabel}</span>{" "}
-            — grounded RAG with automatic refusal below similarity floor.
-          </p>
-        </div>
-
-        <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-1">
-          {(
-            [
-              { id: "ask", label: "Grounded Ask", icon: Search },
-              { id: "research", label: "Deep Research", icon: Sparkles },
-              { id: "voice", label: "Voice Ask", icon: Mic },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon;
-            const active = mode === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setMode(tab.id)}
-                aria-pressed={active}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                  active
-                    ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                    : "text-[var(--muted)] hover:text-[var(--ink)]"
-                }`}
-              >
-                <Icon className={`h-3.5 w-3.5 ${active ? "text-[var(--accent)]" : ""}`} />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Prompt Composer Card */}
-      <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-4 shadow-sm">
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-          <div className="flex gap-2">
-            <input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={
-                mode === "ask"
-                  ? `Ask a grounded question against ${meta.shortLabel} policy docs…`
-                  : mode === "research"
-                    ? "Ask a multi-part question to decompose and synthesize with gap tracking…"
-                    : "Enter a spoken transcript to synthesize a 16 kHz WAV voice response…"
-              }
-              aria-label="Question"
-              className="flex-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3.5 py-2.5 text-sm text-[var(--ink)] outline-none transition focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent-ring)]"
-            />
-            <button
-              type="submit"
-              disabled={busy || !input.trim()}
-              className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {busy ? (
-                <RefreshCw className="h-4 w-4 animate-spin" />
-              ) : (
-                <Send className="h-4 w-4" />
-              )}
-              <span>{mode === "ask" ? "Ask" : mode === "research" ? "Research" : "Speak"}</span>
-            </button>
-          </div>
-
-          {/* 3 Sample Questions per Domain Pack */}
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <span className="text-[11px] text-[var(--muted)]">Try:</span>
-            {meta.questions.map((sq) => (
-              <button
-                key={sq.label}
-                type="button"
-                disabled={busy}
-                onClick={() => void submitQuestion(sq.question)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition disabled:opacity-50 ${
-                  sq.outOfScope
-                    ? "border-amber-500/30 bg-amber-500/10 text-[var(--warning)] hover:bg-amber-500/20"
-                    : "border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-                }`}
-              >
-                {sq.outOfScope && <AlertTriangle className="h-3 w-3" />}
-                <span>{sq.label}</span>
-              </button>
-            ))}
-          </div>
-        </form>
-      </div>
-
-      {/* Results Feed */}
-      <div className="space-y-4">
-        {busy && (
-          <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-5" aria-label="Waiting for answer">
-            <div className="skeleton mb-3 h-4 w-1/3" />
-            <div className="skeleton mb-2 h-3.5 w-full" />
-            <div className="skeleton h-3.5 w-2/3" />
-            <p className="mt-3 text-[11px] text-[var(--muted)]">Retrieving evidence and composing a grounded answer…</p>
-          </div>
-        )}
-        {entries.length === 0 && !busy && (
-          <div className="rounded-lg border border-dashed border-[var(--line)] bg-[var(--surface-2)] px-6 py-10 text-center">
-            <FileText className="mx-auto mb-2.5 h-6 w-6 text-[var(--muted)]" />
-            <p className="text-sm font-medium text-[var(--ink-2)]">
-              No queries run yet in this session
-            </p>
-            <p className="mt-1 text-xs text-[var(--muted)]">
-              Pick one of the sample prompts above — try the amber{" "}
-              <span className="text-[var(--warning)]">Out-of-scope test</span> to see
-              hallucination refusal live.
-            </p>
-          </div>
-        )}
-
-        {entries.map((entry) => {
-          const payload = entry.ask ?? entry.research ?? entry.voice;
-          const citations = payload?.citations ?? [];
-          const activeIdx =
-            selectedCitation?.entryId === entry.id ? selectedCitation.index : null;
-          const activeCit = activeIdx !== null ? citations[activeIdx] : null;
-
-          return (
-            <article
-              key={entry.id}
-              className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-5"
-            >
-              {/* Meta header */}
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2.5">
-                <div className="flex items-center gap-2">
-                  <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--ink-2)]">
-                    {entry.mode}
-                  </span>
-                  <span className="rounded border border-[var(--line)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted)]">
-                    {entry.pack}
-                  </span>
-                  <h2 className="text-sm font-medium text-[var(--ink)]">
-                    {entry.question}
-                  </h2>
-                </div>
-                {payload && (
-                  <div className="flex items-center gap-2 font-mono text-[11px] text-[var(--muted)]">
-                    <span>{payload.provider ?? "—"}</span>
-                    {payload.latency_ms != null && (
-                      <span className="text-[var(--muted)]">· {payload.latency_ms} ms</span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {entry.error ? (
-                <div className="flex items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-[var(--danger)]">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--danger)]" />
-                  <span>{entry.error}</span>
-                </div>
-              ) : payload ? (
-                <div className="space-y-4">
-                  {/* Unmistakable Amber Evidence Refusal Banner */}
-                  {payload.refused && (
-                    <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/12 p-3.5 text-[var(--warning)]">
-                      <AlertTriangle className="mt-0.5 h-4.5 w-4.5 shrink-0 text-[var(--warning)]" />
-                      <div>
-                        <p className="text-xs font-semibold uppercase tracking-wide text-[var(--warning)]">
-                          Refused — insufficient policy evidence
-                        </p>
-                        <p className="mt-0.5 text-xs text-[var(--warning)]">
-                          Retrieved chunks scored below the pack similarity floor.
-                          Inorah declined to synthesize an ungrounded answer.
-                        </p>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Main Answer */}
-                  <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink)]">
-                    {payload.answer}
-                  </div>
-
-                  {/* Voice Audio Player + Spoken Citations */}
-                  {entry.voice && (
-                    <div className="space-y-2.5 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3.5">
-                      <div className="flex items-center justify-between">
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)]">
-                          <Volume2 className="h-3.5 w-3.5" />
-                          16 kHz Mono WAV Output
-                        </span>
-                        <span className="font-mono text-[10px] text-[var(--muted)]">
-                          stt: {entry.voice.stt_provider ?? "transcript"}
-                        </span>
-                      </div>
-                      {entry.voice.audio_wav_base64 && (
-                        <audio
-                          ref={audioRef}
-                          controls
-                          className="h-9 w-full"
-                          src={`data:audio/wav;base64,${entry.voice.audio_wav_base64}`}
-                        />
-                      )}
-                      {entry.voice.spoken_answer && (
-                        <p className="text-xs italic text-[var(--muted)]">
-                          Spoken: &ldquo;{entry.voice.spoken_answer}&rdquo;
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Deep Research: Decomposed Sub-Questions & Unanswered Gaps */}
-                  {entry.research && (
-                    <div className="grid gap-3 md:grid-cols-2">
-                      <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3">
-                        <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                          Sub-Questions ({entry.research.subquestions.length})
-                        </h3>
-                        <ul className="space-y-2">
-                          {entry.research.subquestions.map((sq, i) => (
-                            <li
-                              key={i}
-                              className="flex items-start justify-between gap-2 text-xs"
-                            >
-                              <div className="flex items-start gap-2">
-                                {sq.status === "answered" ? (
-                                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
-                                ) : (
-                                  <HelpCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
-                                )}
-                                <span className="text-[var(--ink-2)]">{sq.question}</span>
-                              </div>
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                                  sq.status === "answered"
-                                    ? "bg-[var(--success-soft)] text-[var(--success)]"
-                                    : "bg-amber-500/10 text-[var(--warning)]"
-                                }`}
-                              >
-                                {sq.status}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-
-                      <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3">
-                        <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--warning)]">
-                          Unanswered Gaps ({entry.research.gaps.length})
-                        </h3>
-                        {entry.research.gaps.length > 0 ? (
-                          <ul className="space-y-1.5 text-xs text-[var(--warning)]">
-                            {entry.research.gaps.map((g, i) => (
-                              <li key={i} className="flex items-start gap-1.5">
-                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
-                                <span>{g}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="text-xs font-medium text-[var(--success)]">
-                            All sub-questions backed by policy evidence.
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Clickable Citations */}
-                  {citations.length > 0 && (
-                    <div className="space-y-2 border-t border-[var(--line)] pt-3">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="mr-1 text-[11px] font-medium text-[var(--muted)]">
-                          Citations:
-                        </span>
-                        {citations.map((c, j) => (
-                          <CitationChip
-                            key={`${c.chunk_id}-${j}`}
-                            index={j}
-                            citation={c}
-                            selected={activeIdx === j}
-                            onClick={() =>
-                              setSelectedCitation({ entryId: entry.id, index: j })
-                            }
-                          />
-                        ))}
-                      </div>
-                      {activeCit && (
-                        <div className="rounded-lg border border-[var(--accent-line)] bg-[var(--surface-2)] p-3 text-xs">
-                          <div className="mb-1 flex items-center justify-between font-mono text-[11px]">
-                            <span className="font-medium text-[var(--accent)]">
-                              [{activeIdx! + 1}] {activeCit.source}
-                            </span>
-                            <span className="text-[var(--muted)]">
-                              chunk: {activeCit.chunk_id}
-                              {typeof activeCit.cosine === "number"
-                                ? ` · cosine ${activeCit.cosine.toFixed(4)}`
-                                : ""}
-                            </span>
-                          </div>
-                          <p className="leading-relaxed text-[var(--ink-2)]">
-                            {activeCit.snippet}
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : null}
-            </article>
-          );
-        })}
+  function handleSubmit(e: FormEvent) { e.preventDefault(); void submitQuestion(input); }
+  return <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+    <div className="workspace-header flex flex-wrap items-end justify-between gap-3">
+      <div><p className="workspace-kicker">Policy intelligence</p><h1 className="workspace-title">Policy Copilot</h1>
+        <p className="workspace-description">Ask questions against {meta.shortLabel} with evidence and explicit refusal when policy coverage is missing.</p></div>
+      <div className="flex flex-wrap gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-1">
+        {([{ id: "ask", label: "Citation RAG", icon: Search }, { id: "research", label: "Deep Research", icon: Sparkles }, { id: "voice", label: "Voice Ask", icon: Mic }] as const).map(({ id, label, icon: Icon }) =>
+          <button key={id} type="button" disabled={busy} aria-pressed={mode === id} onClick={() => setMode(id)} className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold ${mode === id ? "bg-[var(--surface)] text-[var(--accent)] shadow-sm" : "text-[var(--muted)]"}`}><Icon className="h-4 w-4" />{label}</button>)}
       </div>
     </div>
-  );
+    <section className="workspace-card space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
+      <div className="demo-strip"><p className="workspace-kicker mb-2">Explore sample questions</p>
+        <div className="flex flex-wrap gap-2">{meta.questions.map(q => <button key={q.label} type="button" disabled={busy} onClick={() => void submitQuestion(q.question)} className={`demo-chip ${q.outOfScope ? "text-[var(--danger)]" : ""}`}>{q.outOfScope && <AlertTriangle className="h-3.5 w-3.5" />}{q.label}</button>)}</div>
+      </div>
+      <form onSubmit={handleSubmit} className="flex flex-wrap gap-2 border-t border-[var(--line)] pt-4">
+        <input value={input} onChange={e => setInput(e.target.value)} aria-label="Question" placeholder={mode === "voice" ? "Enter a transcript for spoken output…" : "Ask a policy question…"} className="min-w-0 flex-1 basis-56 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]" />
+        <button type="submit" disabled={busy || !input.trim()} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Send className="h-4 w-4" />{mode === "ask" ? "Ask" : mode === "research" ? "Research" : "Speak"}</button>
+      </form>
+    </section>
+    {busy && <div role="status" className="workspace-card rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5"><div className="skeleton mb-3 h-4 w-1/3" /><div className="skeleton mb-2 h-3 w-full" /><div className="skeleton h-3 w-2/3" /><p className="mt-3 text-xs text-[var(--muted)]">Retrieving policy evidence…</p></div>}
+    {!busy && entries.length === 0 && <div className="rounded-xl border border-dashed border-[var(--line)] p-8 text-center text-sm text-[var(--muted)]"><FileText className="mx-auto mb-2 h-5 w-5" />Select a sample or ask your own policy question.</div>}
+    {entries.map(entry => <ResultCard key={entry.id} entry={entry} />)}
+  </div>;
 }

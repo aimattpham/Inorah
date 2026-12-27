@@ -42,7 +42,7 @@ from app.retrieval.store import InMemoryStore, PostgresStore  # noqa: E402
 from evals.metrics import keyword_faithfulness, recall_at_k, reciprocal_rank  # noqa: E402
 from evals.storage import EvalRunStore  # noqa: E402
 
-THRESHOLDS = {"recall@5": 0.90, "mrr": 0.70}
+THRESHOLDS = {"recall@5": 0.90, "mrr": 0.70, "citation_pass_rate": 0.90}
 TOP_K = 5
 
 _JUDGE_PROMPT = """You are grading a support answer for faithfulness.
@@ -66,6 +66,20 @@ def load_golden(path: Path) -> list[dict]:
     return items
 
 
+
+def citation_passes(answer: rag.AskResponse | None, expected_sources: list[str]) -> bool:
+    """Require explicit, valid citation markers and at least one labeled source.
+
+    The RAG response can infer citations when the model omits markers. Such
+    inferred citations do not count toward this gate.
+    """
+    if answer is None or answer.refused or not expected_sources:
+        return False
+    markers = {int(n) for n in re.findall(r"\[(\d+)\]", answer.answer)}
+    citations = {c.number: c.source for c in answer.citations if c.number is not None}
+    return bool(markers and markers <= citations.keys()
+                and any(citations[n] in expected_sources for n in markers))
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run the Inorah eval harness")
     parser.add_argument("--judge", action="store_true",
@@ -85,13 +99,18 @@ def main() -> int:
                         help="Also save the run into the eval store "
                              "(evals/history/, or INORAH_EVAL_DIR) so it "
                              "can be reviewed later via GET /evals")
+    parser.add_argument("--ci-gate", action="store_true",
+                        help="Run a deterministic offline retrieval and citation gate")
     args = parser.parse_args()
+    if args.ci_gate and (args.real or args.judge or args.provider not in ("", "fake")):
+        parser.error("--ci-gate cannot be combined with --real, --judge or a non-fake provider")
 
-    settings = Settings.from_env()
+    settings = Settings() if args.ci_gate else Settings.from_env()
     # Answers in the offline harness come from the deterministic fake
     # provider unless keys are configured; force fake for reproducibility
     # when no real provider is available.
-    eval_settings = Settings.from_env()
+    eval_settings = (Settings(llm_provider="fake", llm_fallbacks="", trace_enabled=True)
+                     if args.ci_gate else Settings.from_env())
     if args.provider:
         eval_settings.llm_provider = args.provider.strip().lower()
         eval_settings.llm_fallbacks = ""
@@ -102,7 +121,7 @@ def main() -> int:
     # The judge is the OPPOSING engine when one is available, so no
     # engine grades its own answers: local answers are judged by the
     # hosted engine (when a key exists), hosted answers by the local one.
-    judge_settings = Settings.from_env()
+    judge_settings = Settings() if args.ci_gate else Settings.from_env()
     if args.provider == "ollama" and judge_settings.gemini_api_key:
         judge_settings.llm_provider = "gemini"
     elif args.provider in ("gemini", "groq"):
@@ -124,11 +143,14 @@ def main() -> int:
     searcher = HybridSearcher(store=store, embedder=embedder)
 
     golden = load_golden(Path(args.golden))
+    if not golden or any(not item.get("expected_sources") for item in golden):
+        parser.error("golden dataset must contain items with expected_sources")
     rows = []
     items_out = []
     latencies: list[int] = []
     totals = {"recall": 0.0, "rr": 0.0, "faith": 0.0, "judge": 0.0}
     judge_count = 0
+    citation_count = 0
 
     header = f"{'#':>2}  {'recall@5':>8}  {'RR':>5}  {'faith':>5}  {'judge':>5}  question"
     print(header)
@@ -150,6 +172,8 @@ def main() -> int:
             # before it is written anywhere.
             ask_error = re.sub(r"(key=|api[-_]?key[=:]\s*)[^\s'&]+",
                                r"\1REDACTED", str(exc))[:200]
+        citation_ok = citation_passes(answer, item["expected_sources"])
+        citation_count += int(citation_ok)
         faith = 0.0
         if answer is not None and not answer.refused:
             faith = keyword_faithfulness(
@@ -183,6 +207,7 @@ def main() -> int:
             "recall@5": rec,
             "rr": rr,
             "faithfulness_keywords": faith,
+            "citation_pass": citation_ok,
             "judge": judge_score,
             "refused": True if answer is None else answer.refused,
             "latency_ms": None if answer is None else answer.latency_ms,
@@ -197,6 +222,7 @@ def main() -> int:
     avg_recall = totals["recall"] / n
     avg_rr = totals["rr"] / n
     avg_faith = totals["faith"] / n
+    citation_rate = citation_count / n
     avg_latency = round(sum(latencies) / len(latencies)) if latencies else None
     print("-" * len(header))
     print(f"AVERAGES over {n} golden items:  recall@{TOP_K}={avg_recall:.3f}  "
@@ -208,7 +234,10 @@ def main() -> int:
         print(f"Answer latency ({eval_settings.llm_provider}): "
               f"avg {avg_latency} ms over {len(latencies)} answers")
 
-    ok = avg_recall >= THRESHOLDS["recall@5"] and avg_rr >= THRESHOLDS["mrr"]
+    print(f"Citation pass rate: {citation_rate:.3f} ({citation_count}/{n})")
+    ok = (avg_recall >= THRESHOLDS["recall@5"]
+          and avg_rr >= THRESHOLDS["mrr"]
+          and citation_rate >= THRESHOLDS["citation_pass_rate"])
     payload = {
         "provider": eval_settings.llm_provider,
         "judge_provider": judge_settings.llm_provider,
@@ -220,6 +249,7 @@ def main() -> int:
         "n": n,
         "recall@5": round(avg_recall, 3),
         "mrr": round(avg_rr, 3),
+        "citation_pass_rate": round(citation_rate, 3),
         "faithfulness_keywords": round(avg_faith, 3),
         "judge_faithfulness": (round(totals["judge"] / judge_count, 3)
                                if judge_count else None),
@@ -236,7 +266,9 @@ def main() -> int:
         print(f"Run saved to the eval store as {run_id} "
               f"(review it at GET /evals or /evals/dashboard)")
     print(f"Regression gate (recall@5 >= {THRESHOLDS['recall@5']}, "
-          f"MRR >= {THRESHOLDS['mrr']}): {'PASS' if ok else 'FAIL'}")
+          f"MRR >= {THRESHOLDS['mrr']}, "
+          f"citation pass rate >= {THRESHOLDS['citation_pass_rate']}): "
+          f"{'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
 

@@ -21,7 +21,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self._hits: dict[str, list[float]] = defaultdict(list)
 
     async def dispatch(self, request: Request, call_next):
-        if request.url.path == "/health":
+        if request.url.path in {"/health", "/healthz", "/readyz", "/metrics"}:
             return await call_next(request)
         client = request.client.host if request.client else "unknown"
         now = time.time()

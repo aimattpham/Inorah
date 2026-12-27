@@ -27,6 +27,8 @@ from app.agent.github_client import GitHubIssuesClient
 from app.agent.research import ResearchAgent
 from app.audit import AuditLog, sha256_text
 from app.config import Settings
+from app.observability import metrics
+from app.rag import Citation
 from app.retrieval.search import HybridSearcher
 from app.tools import (
     DEFAULT_AGENT_SCOPES,
@@ -90,6 +92,7 @@ class MultiAgentResult:
     compliance: ComplianceVerdict
     handoffs: list[AgentHandoff] = field(default_factory=list)
     action: dict[str, Any] | None = None
+    citations: list[Citation] = field(default_factory=list)
 
 
 def review_draft_compliance(
@@ -98,6 +101,7 @@ def review_draft_compliance(
     evidence_count: int,
     gaps: list[str],
     strict_complete: bool = False,
+    pack: str = "default",
 ) -> ComplianceVerdict:
     """Deterministic citation + policy compliance gate over a specialist draft."""
     markers = [int(m) for m in _CITATION_MARKER_RE.findall(draft)]
@@ -121,6 +125,7 @@ def review_draft_compliance(
             checks=checks,
             reason="All citation and policy checks passed.",
         )
+    metrics.vetoes.labels(pack).inc()
     return ComplianceVerdict(
         passed=False,
         checks=checks,
@@ -206,6 +211,7 @@ class MultiAgentCoordinator:
         strict_complete: bool = False,
         actor: str = "api",
         draft_override: str | None = None,
+        expected_draft_sha256: str | None = None,
     ) -> MultiAgentResult:
         t_clean = title.strip()
         b_clean = body.strip()
@@ -281,6 +287,7 @@ class MultiAgentCoordinator:
                     sources=[],
                     gaps=research_res.gaps,
                     compliance=verdict,
+                    citations=research_res.citations,
                     handoffs=handoffs,
                     action=None,
                 )
@@ -315,6 +322,7 @@ class MultiAgentCoordinator:
                     sources=sources,
                     gaps=research_res.gaps,
                     compliance=verdict,
+                    citations=research_res.citations,
                     handoffs=handoffs,
                     action=None,
                 )
@@ -324,12 +332,16 @@ class MultiAgentCoordinator:
                 return out
 
             # 4. Human approval gate + scoped action executor
-            if not approve:
+            draft_changed = (
+                expected_draft_sha256 is not None
+                and expected_draft_sha256 != sha256_text(candidate_draft)
+            )
+            if not approve or draft_changed:
                 handoffs.append(AgentHandoff(
                     specialist="action_executor",
                     allowed_tools=sorted(self.executor_tools.allowed_tools),
                     outcome="awaiting_approval",
-                    summary={"approved": False},
+                    summary={"approved": False, "draft_changed": draft_changed},
                 ))
                 out = MultiAgentResult(
                     category=category,
@@ -339,6 +351,7 @@ class MultiAgentCoordinator:
                     sources=sources,
                     gaps=research_res.gaps,
                     compliance=verdict,
+                    citations=research_res.citations,
                     handoffs=handoffs,
                     action=None,
                 )
@@ -392,6 +405,7 @@ class MultiAgentCoordinator:
                 sources=sources,
                 gaps=research_res.gaps,
                 compliance=verdict,
+                citations=research_res.citations,
                 handoffs=handoffs,
                 action=action,
             )

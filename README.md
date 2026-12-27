@@ -1,8 +1,47 @@
-# Inorah — Governed Agent Platform for High-Stakes Operations
+# Inorah — Governed AI Platform for Financial Services & Insurance Operations
 
-Inorah is a **$0 governed AI agent platform** for workflows where hallucinating policies or firing unscoped tools is unacceptable: **every agent answers strictly from approved documents with `[n]` citations, refuses when evidence falls below threshold, executes only per-agent scoped tools behind explicit human approval, leaves an end-to-end runtime trace plus a SHA-256 hash-chained audit trail, and ships through automated evaluation regression gates.**
+Inorah brings policy Q&A, Regulation E dispute and wire triage, insurance claims review, and human-approved operational handoffs into one governed AI platform. Answers cite approved policy excerpts, scoped tools require explicit approval, and decisions are recorded in a SHA-256 hash-chained audit trail with runtime traces.
 
-Built as one platform core powering five domain packs (**SaaS Support Ops**, **Hospital Operations**, **Retail Banking & Reg E Disputes**, **Music Rights & Sync**, and **Media & Broadcast Production**) with zero paid services or credit cards required.
+The workspace focuses on FinTech and Insurance Operations (`banking`) and B2B SaaS Support (`support`). The insurance SOPs are fictional demonstration policies, including internal escalation thresholds and service targets. They do not determine real coverage or replace authorized human review. Other isolated domain packs remain available through the API for compatibility. The platform supports an offline Fake provider for zero-key demonstrations.
+
+### Review the financial operations workflow
+
+1. Open **Policy Copilot**. Run the Regulation E and high-value claim prompts, then select a numbered source to inspect its retrieved text. Run the refusal sample to see the evidence gate.
+2. Open **Case & Claims Triage**. Run a sample with approval withheld and review the evidence and compliance verdict. Approving allows the scoped demo handoff. The financial connectors record simulated actions and cannot move funds, deny a claim or issue a real payment.
+3. Open **Compliance & Audit** to verify the audit chain and inspect one of the request traces. The in-app integrity check verifies the entries present in the local ledger. Deployments that need independent audit evidence should anchor ledger checkpoints outside that store.
+
+The web approval flow sends the reviewed draft's digest with the approval request. If drafting produces different text, the new draft returns for review without an action. The digest is a consistency check. Production authorization and durable case approval records remain deployment responsibilities.
+
+
+---
+
+## Production Operations
+
+Run migrations against the target PostgreSQL database before starting a new release. The database must support the pgvector extension and the migration user must be able to enable it. For an existing database created by the application, back it up and verify its schema, extension and index match the baseline before running `alembic stamp 0001_initial_schema`. Use `alembic upgrade head` for a new database. Downgrading the initial revision drops the chunks table and its data.
+
+```bash
+export DATABASE_URL='postgresql+psycopg://user:password@host:5432/inorah'
+alembic upgrade head
+alembic current
+# Inspect the migration graph and SQL without a database
+alembic history
+alembic upgrade head --sql
+```
+
+`GET /healthz` reports process liveness. `GET /readyz` checks the configured store and configuration. `GET /metrics` exposes Prometheus-format HTTP, LLM, retrieval, citation and compliance metrics. Restrict access to operational endpoints at the network boundary. Optional OTLP/HTTP tracing is enabled with `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Set `OTEL_SERVICE_NAME` to identify the service. Metrics are process-local, with p50/p95 calculated over the last 512 requests per route.
+
+To estimate LLM cost, set `INORAH_LLM_PRICING_JSON` to a JSON object keyed by `provider/model`. The `prompt` and `completion` values are USD per million tokens. For example, `{"example/model":{"prompt":1.0,"completion":2.0}}` illustrates the format. Set rates to match your provider.
+
+CI provisions a disposable pgvector PostgreSQL 17 service, verifies the migration graph and runs upgrade/downgrade/upgrade before the full test suite. The offline regression gate uses the in-memory store, deterministic embedder and fake provider. The local suite passes 192 tests with a disposable database configured through `INORAH_TEST_DATABASE_URL`. Without that variable, 187 tests pass and 5 PostgreSQL integration tests skip. The integration tests delete rows in `chunks`, so point them only at a disposable database.
+
+```bash
+pytest -q
+python -m evals.run --ci-gate
+```
+
+The gate requires Recall@5 >= 0.90, MRR >= 0.70 and citation pass rate >= 0.90. A citation passes when the answer includes valid numbered markers and cites at least one labeled source. Refusals and inferred citations without explicit markers count as failures. This structural check does not establish factual entailment.
+
+The Render blueprint provisions a paid web service and PostgreSQL database and runs migrations before deployment. The database must support pgvector. The Fly configuration uses a release command. Choose a unique app name in `fly.toml`, provision a PostgreSQL service with pgvector, then set `DATABASE_URL` and a strong `INORAH_API_KEY` using Fly secrets before deploying. Both configurations start with the offline fake LLM; configure a supported provider and its credentials for live generation. Ingest the desired knowledge base after deployment. Model downloads and production resources should be sized for the selected embedder.
 
 ---
 
@@ -25,13 +64,13 @@ Built as one platform core powering five domain packs (**SaaS Support Ops**, **H
         └───────────────────┴───────────┬───────────┴───────────────────┘
                                         ▼
   ┌───────────────────────────────────────────────────────────────────────────┐
-  │ Platform Core + 5 Domain Packs (Support · Hospital · Banking · Music · Media) │
+  │ Platform Core + FinTech & Insurance · B2B SaaS Support │
   │  • Multi-format ingest (.md .txt .html .vtt .srt .json) + pgvector + BM25 │
   │  • Circuit-breaking Model Router + Token Budget:                          │
   │      Ollama (local) ──► Gemini (free) ──► Groq (free) ──► Claude/Bedrock  │
   │  • ScopedToolRunner (allowlist + mutation approval check in Python code)  │
   │  • End-to-End Span Store (/traces) + SHA-256 Audit Ledger (/audit/verify) │
-  │  • 40-Item Golden Eval Harness + CI Gate (recall@5 >= 0.90, MRR >= 0.70)  │
+  │  • 40-Item Golden Eval Harness + CI Gate (recall@5 >= 0.90, MRR >= 0.70, citations >= 0.90)  │
   └───────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -44,20 +83,20 @@ Full Mermaid system & sequence diagrams: [docs/architecture.md](docs/architectur
 Detailed reference with honest scope boundaries: [docs/capabilities.md](docs/capabilities.md).
 
 - **Hybrid Knowledge Core & Timecoded Ingestion (`app/ingestion/`, `app/retrieval/`):** Chunks `.md`, `.txt`, `.html`, timecoded `.vtt`/`.srt` captions, and `.json` production cue sheets; embeds with lazy-loaded `sentence-transformers` (`all-MiniLM-L6-v2`) into Postgres + `pgvector`; fuses cosine similarity with BM25 via Reciprocal Rank Fusion (plus optional cross-encoder reranking) so both paraphrases and exact codes (`429`, `ARC-882`, `$50`) rank accurately.
-- **Citation-First RAG & Evidence Refusal (`app/rag.py`):** Generates answers exclusively from retrieved chunks with `[1]`, `[2]` citations and refuses when best cosine similarity falls below `ASK_MIN_COSINE`. Saying *"I don't know"* beats inventing a hospital discharge rule or refund window.
+- **Citation-First RAG & Evidence Refusal (`app/rag.py`):** Prompts the model to answer using retrieved chunks with `[1]`, `[2]` citations and checks the best cosine similarity against `ASK_MIN_COSINE`. The threshold and prompt help reduce unsupported claims; answers still require review.
 - **Circuit-Breaking Model Router & Usage Ledger (`app/routing.py`, `app/usage.py`):** Walks a configurable provider chain (`Ollama`, `Gemini`, `Groq`, `Claude`, `AWS Bedrock`, plus offline `Fake`), cooling down `429` or failing lanes automatically and enforcing optional `ROUTER_TOKEN_BUDGET` caps while tracking exact reported tokens at `GET /usage` and `GET /routing`.
 - **Structured Outputs & Map-Reduce Summarization (`app/structured.py`, `app/summarize.py`):** Validates LLM JSON against Pydantic schemas with error-feedback retry (`AGENT_CLASSIFIER=llm`, research planning) and condenses long policy docs or multi-message threads via map-reduce (`POST /summarize`).
 - **Support-Ops Agent — Loop & LangGraph Twins (`app/agent/`):** Runs `classify -> retrieve -> draft -> human approval gate -> act` in both a hand-rolled loop and a parity-tested LangGraph `StateGraph` (`AGENT_ENGINE=loop|graph`). Without `approve=true`, no external tool can run; connectors stay **dry-run by default**.
 - **End-to-End Tracing (`app/tracing.py`, `GET /traces`):** Propagates `X-Trace-Id` and nested `contextvars` spans across retrieval, reranking, router fallbacks, and agent stages into a built-in `$0` ring buffer (`GET /traces/{trace_id}`), plus opt-in Langfuse export when keys are set.
-- **Tamper-Evident Agent Audit Log (`app/audit.py`, `GET /audit`, `GET /audit/verify`):** Appends every agent decision, actor identity (`X-Actor`), evidence source list, approval verdict, and tool call/denial to a disk JSONL ledger chained with SHA-256 (`prev_hash -> entry_hash`) so post-hoc edits or deletions fail `GET /audit/verify`.
+- **Tamper-Evident Agent Audit Log (`app/audit.py`, `GET /audit`, `GET /audit/verify`):** Appends every agent decision, actor identity (`X-Actor`), evidence source list, approval verdict, and tool call/denial to a disk JSONL ledger chained with SHA-256 (`prev_hash -> entry_hash`) so `GET /audit/verify` checks the integrity of the recorded entries.
 - **Code-Enforced Tool Scoping (`app/tools.py`, `GET /tools`):** Wraps tools in `ScopedToolRunner` paired with per-agent `AgentToolPolicy` allowlists. Out-of-scope calls and unapproved mutating calls raise `ToolPermissionError` (`403`) in Python code before touching any connector and log `tool_denied` to the audit trail.
 - **Authenticated MCP Server (`mcp_server/`):** Exposes `search_kb`, `get_ticket_draft`, `list_slack_channels`, and `post_support_update` over FastMCP (stdio and ASGI SSE) guarded by constant-time `hmac.compare_digest` secrets and per-client `read`/`write` scopes (`INORAH_MCP_API_KEY`, `INORAH_MCP_TOKENS`).
-- **Five Governed Domain Packs (`app/packs/`, `GET /packs`):** Runs **Support**, **Hospital** (intake, discharge, HIPAA ROI, PPE), **Banking** (Reg E disputes, Fedwire cutoffs/callbacks, card freeze, overdraft grace), **Music** (sync licensing, split sheets/royalties, 24-bit/48 kHz stems, sample/AI voice rules), and **Media** (EBU R128/ATSC loudness, archival rights, `.vtt` keynote captions, `.json` cue sheets) on the exact same platform core with cross-pack tool isolation.
+- **Governed Domain Packs (`app/packs/`, `GET /packs`):** The workspace highlights FinTech and Insurance (`banking`: Reg E disputes, wire cutoffs and callbacks, card freeze, overdraft grace, claims and SIU review) and B2B SaaS Support (`support`: account access, billing, plans and API keys). Legacy Hospital, Music and Media packs remain accessible through the API with cross-pack tool isolation.
 - **Research Agent Mode (`app/agent/research.py`, `POST /agent/research`):** Splits multi-part questions into standalone sub-questions under a read-only `kb.search` scope, retrieves per sub-question across documents, cites covered findings, and explicitly lists uncovered sub-questions (`gaps`) instead of guessing.
 - **Multi-Agent Mode (`app/agent/multi.py`, `POST /agent/multi`):** Enforces separation of duties across four scoped specialists (`triage_specialist`, `evidence_researcher`, `compliance_reviewer`, `action_executor`). `compliance_reviewer` verifies citation bounds and policy rules and can veto execution (`blocked_by_compliance`) even when `approve=true`.
 - **Voice Mode (`app/voice.py`, `POST /voice/ask`):** `$0` audio/transcript interface pairing Groq's free-tier Whisper STT (plus offline RIFF/WAV inspection) with governed RAG, natural spoken citation attribution (`"According to refunds: ..."`), and zero-dependency 16 kHz PCM WAV synthesis.
 - **Python SDK (`inorah_sdk/`) & Zendesk v2 Adapter (`app/connectors/zendesk.py`):** Typed zero-extra-dependency `InorahClient` over `httpx`, plus `POST /adapters/zendesk/webhook` (HMAC signature verification, private internal notes by default, customer-public replies only when approved + backed by KB evidence).
-- **Eval Harness, Storage & Dashboard (`evals/`):** 40-question golden dataset gating CI at `recall@5 >= 0.90` and `MRR >= 0.70`, persistent run history (`--save`), and an HTML review page (`GET /evals/dashboard`).
+- **Eval Harness, Storage & Dashboard (`evals/`):** 40-question golden dataset gating CI at `recall@5 >= 0.90`, `MRR >= 0.70` and citation pass rate `>= 0.90`, persistent run history (`--save`), and an HTML review page (`GET /evals/dashboard`).
 
 ---
 

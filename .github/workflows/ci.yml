@@ -9,7 +9,22 @@ jobs:
   backend:
     name: Backend Tests (pytest)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: inorah
+          POSTGRES_PASSWORD: inorah
+          POSTGRES_DB: inorah
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U inorah -d inorah"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
     env:
+      INORAH_TEST_DATABASE_URL: postgresql+psycopg://inorah:inorah@localhost:5432/inorah
       INORAH_STORE: memory
       INORAH_EMBEDDER: fake
       LLM_PROVIDER: fake
@@ -28,8 +43,22 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Verify migration graph and scripts
+        run: pytest -q tests/test_migrations.py
+
+      - name: Verify migrations on disposable PostgreSQL
+        env:
+          DATABASE_URL: postgresql+psycopg://inorah:inorah@localhost:5432/inorah
+        run: |
+          alembic upgrade head
+          alembic downgrade base
+          alembic upgrade head
+
       - name: Run pytest
         run: pytest -q
+
+      - name: Run offline retrieval and citation gate
+        run: python -m evals.run --ci-gate
 
   frontend:
     name: Frontend Typecheck & Build

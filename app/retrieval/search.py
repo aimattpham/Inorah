@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from app.retrieval.embeddings import Embedder, tokenize
 from app.retrieval.store import ChunkRecord, ChunkStore
 from app.tracing import start_span
+from app.observability import metrics
 
 RRF_K = 60  # standard RRF constant
 
@@ -98,6 +99,15 @@ class HybridSearcher:
 
     def search(self, query: str, top_k: int = 5,
                candidate_pool: int = 20) -> list[SearchResult]:
+        import time
+        started = time.perf_counter()
+        try:
+            return self._search(query, top_k, candidate_pool)
+        finally:
+            metrics.retrieval.observe(time.perf_counter() - started)
+
+    def _search(self, query: str, top_k: int,
+                candidate_pool: int) -> list[SearchResult]:
         with start_span("retrieval.search",
                         {"query": query[:200], "top_k": top_k}) as span:
             chunks = self.store.all_chunks()

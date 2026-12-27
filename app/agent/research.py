@@ -277,13 +277,15 @@ class ResearchAgent:
                             source=ch["source"],
                             chunk_id=ch["chunk_id"],
                             snippet=ch["text"][:240],
+                            number=num, cosine=ch["cosine"], text=ch["text"],
                         ))
                 if not citations:
-                    for ch in evidence_pool:
+                    for num, ch in enumerate(evidence_pool, start=1):
                         citations.append(Citation(
                             source=ch["source"],
                             chunk_id=ch["chunk_id"],
                             snippet=ch["text"][:240],
+                            number=num, cosine=ch["cosine"], text=ch["text"],
                         ))
                 syn_span.set_output(provider=provider, citations=len(citations))
 

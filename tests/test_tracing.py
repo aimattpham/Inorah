@@ -38,12 +38,12 @@ def test_tracing_noop_with_keys_but_unavailable(monkeypatch):
 
     monkeypatch.setattr(tracing, "_client", None)
     monkeypatch.setattr(tracing, "_client_tried", False)
+    monkeypatch.setitem(sys.modules, "langfuse", None)
     settings = Settings(langfuse_public_key="pk-test",
                         langfuse_secret_key="sk-test")
+    assert tracing_enabled(settings) is False
     with trace_span(settings, "ask") as span:
-        # Either a real client was constructed (span present) or the
-        # no-op path was taken — both are acceptable, raising is not.
-        assert span is None or hasattr(span, "end")
+        assert span is None
 
 
 class _FakeSpan:

@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field
 
 from app.config import Settings
+from app.observability import metrics
 from app.providers.factory import generate_with_fallback
 from app.retrieval.search import HybridSearcher, SearchResult
 from app.tracing import start_span
@@ -35,6 +36,9 @@ class Citation:
     source: str
     chunk_id: str
     snippet: str
+    number: int | None = None
+    cosine: float | None = None
+    text: str | None = None
 
 
 @dataclass
@@ -69,15 +73,21 @@ def extract_citations(answer: str, results: list[SearchResult]) -> list[Citation
                 source=chunk.source,
                 chunk_id=chunk.chunk_id,
                 snippet=chunk.text[:240],
+                number=number,
+                cosine=results[number - 1].cosine,
+                text=chunk.text,
             ))
     if not citations and results:
         # The model answered without markers: still attribute the evidence
         # it was given rather than returning an uncited answer.
-        for result in results:
+        for number, result in enumerate(results, start=1):
             citations.append(Citation(
                 source=result.chunk.source,
                 chunk_id=result.chunk.chunk_id,
                 snippet=result.chunk.text[:240],
+                number=number,
+                cosine=result.cosine,
+                text=result.chunk.text,
             ))
     return citations
 
@@ -115,6 +125,9 @@ def ask(
             settings, prompt, system=sys_prompt
         )
         citations = extract_citations(answer_text, results)
+        markers = [int(n) for n in re.findall(r"\[(\d+)\]", answer_text)]
+        valid = bool(markers) and all(1 <= n <= len(results) for n in markers)
+        metrics.citations.labels("pass" if valid else "fail").inc()
         span.set_output(
             refused=False,
             provider=provider_name,

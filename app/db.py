@@ -28,9 +28,17 @@ class ChunkRow(Base):
     meta: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
+def normalize_database_url(database_url: str) -> str:
+    """Use the installed psycopg v3 driver for common cloud URL schemes."""
+    for prefix in ("postgres://", "postgresql://"):
+        if database_url.startswith(prefix):
+            return "postgresql+psycopg://" + database_url[len(prefix):]
+    return database_url
+
+
 def make_engine(database_url: str):
     # psycopg (v3) driver: postgresql+psycopg://...
-    return create_engine(database_url, pool_pre_ping=True)
+    return create_engine(normalize_database_url(database_url), pool_pre_ping=True)
 
 
 def make_session_factory(engine):

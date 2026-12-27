@@ -29,7 +29,7 @@ import { GovernanceRail } from "./components/GovernanceRail";
 import { CopilotView } from "./components/CopilotView";
 import { OperationsView } from "./components/OperationsView";
 import { GovernanceView } from "./components/GovernanceView";
-import { getPackMeta, PACK_ORDER } from "./packMeta";
+import { getPackMeta, isWorkspacePack, PACK_ORDER } from "./packMeta";
 
 type ViewId = "copilot" | "operations" | "governance" | "telemetry";
 
@@ -41,19 +41,19 @@ const DESKTOP_NAV: {
 }[] = [
   {
     id: "copilot",
-    label: "Citation Copilot",
+    label: "Policy Copilot",
     sub: "RAG · Research · Voice",
     icon: MessageSquareText,
   },
   {
     id: "operations",
-    label: "Governed Ops",
+    label: "Case & Claims Triage",
     sub: "Multi-Agent · Approval Gate",
     icon: GitBranch,
   },
   {
     id: "governance",
-    label: "Governance & Evals",
+    label: "Compliance & Audit",
     sub: "Audit · Tools · CI Gates",
     icon: ShieldCheck,
   },
@@ -72,7 +72,7 @@ const MOBILE_NAV: {
 
 export default function App() {
   const [view, setView] = useState<ViewId>("copilot");
-  const [activePack, setActivePack] = useState<string>("support");
+  const [activePack, setActivePack] = useState<string>("banking");
   const [railOpen, setRailOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -84,6 +84,7 @@ export default function App() {
   const [auditVerify, setAuditVerify] = useState<AuditVerifyResponse | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [ingesting, setIngesting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const [lastTraceId, setLastTraceId] = useState<string | null>(null);
   const [lastCacheStatus, setLastCacheStatus] = useState<string | null>(null);
@@ -121,17 +122,16 @@ export default function App() {
     ]);
     if (packsRes.status === "fulfilled") {
       setPacks(packsRes.value.data.packs);
-      if (
-        packsRes.value.data.packs.length > 0 &&
-        !packsRes.value.data.packs.some((p) => p.name === activePack)
-      ) {
-        setActivePack(packsRes.value.data.packs[0].name);
+      const available = packsRes.value.data.packs.filter(p => isWorkspacePack(p.name));
+      if (available.length > 0) {
+        setActivePack(current => available.some(p => p.name === current)
+          ? current : PACK_ORDER.find(name => available.some(p => p.name === name)) ?? "banking");
       }
     }
     if (routingRes.status === "fulfilled") setRouting(routingRes.value.data);
     if (usageRes.status === "fulfilled") setUsage(usageRes.value.data);
     if (verifyRes.status === "fulfilled") setAuditVerify(verifyRes.value.data);
-  }, [activePack]);
+  }, []);
 
   useEffect(() => {
     void refreshTelemetry();
@@ -162,9 +162,12 @@ export default function App() {
 
   const handleVerifyAudit = useCallback(async () => {
     setVerifying(true);
+    setActionError(null);
     try {
       const res = await verifyAudit();
       setAuditVerify(res.data);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Audit verification failed.");
     } finally {
       setVerifying(false);
     }
@@ -172,10 +175,13 @@ export default function App() {
 
   const handleIngestSample = useCallback(async () => {
     setIngesting(true);
+    setActionError(null);
     try {
       const res = await ingestSamplePack("data/sample_kb");
       void handleTraceCaptured(res.traceId, res.cacheStatus);
       await refreshTelemetry();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Ingestion failed.");
     } finally {
       setIngesting(false);
     }
@@ -190,7 +196,6 @@ export default function App() {
         onSelectView={setView}
         health={health}
         healthError={healthError}
-        packs={packs}
         activePack={activePack}
         onSelectPack={setActivePack}
         onIngestSample={() => void handleIngestSample()}
@@ -203,24 +208,28 @@ export default function App() {
       <div className="flex min-h-0 flex-1 flex-col xl:flex-row">
         {/* Main Command Workspace */}
         <main className="min-w-0 flex-1 overflow-y-auto bg-[var(--canvas)] p-3.5 sm:p-5 lg:p-6">
+          {actionError && <div role="alert" className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-[var(--danger-line)] bg-[var(--danger-soft)] p-3 text-sm text-[var(--danger)]">{actionError}<button type="button" aria-label="Dismiss error" onClick={() => setActionError(null)}><X className="h-4 w-4" /></button></div>}
           {view === "copilot" && (
             <CopilotView
+              key={activePack}
               activePack={activePack}
               onTraceCaptured={(tid, cache) => void handleTraceCaptured(tid, cache)}
             />
           )}
           {view === "operations" && (
             <OperationsView
+              key={activePack}
               activePack={activePack}
               onTraceCaptured={(tid, cache) => void handleTraceCaptured(tid, cache)}
             />
           )}
           {view === "governance" && (
-            <GovernanceView onVerifyChanged={setAuditVerify} />
+            <GovernanceView onVerifyChanged={setAuditVerify} onTraceSelect={(id) => { void handleTraceCaptured(id, null); setRailOpen(true); }} />
           )}
           {view === "telemetry" && (
             <div className="xl:hidden">
               <GovernanceRail
+                activePack={packs.find(p => p.name === activePack) ?? null}
                 trace={trace}
                 lastTraceId={lastTraceId}
                 lastCacheStatus={lastCacheStatus}
@@ -239,6 +248,7 @@ export default function App() {
         {/* Persistent Right Governance & Trace Rail (Desktop) */}
         <div className={`${railOpen ? "block" : "hidden"} xl:block`}>
           <GovernanceRail
+            activePack={packs.find(p => p.name === activePack) ?? null}
             trace={trace}
             lastTraceId={lastTraceId}
             lastCacheStatus={lastCacheStatus}

@@ -1,430 +1,138 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import {
-  ShieldAlert,
-  ShieldCheck,
-  GitBranch,
-  UserCheck,
-  CheckCircle2,
-  XCircle,
-  Play,
-  RefreshCw,
-  AlertTriangle,
-  FileText,
-  ArrowRight,
-} from "lucide-react";
-import {
-  runMultiAgent,
-  submitPackTicket,
-  type MultiAgentResponse,
-  type TicketResponse,
-} from "../api";
+import { AlertTriangle, CheckCircle2, FileText, GitBranch, Play, RefreshCw, ShieldAlert, ShieldCheck, UserCheck, XCircle } from "lucide-react";
+import { runMultiAgent, submitPackTicket, type MultiAgentResponse, type TicketResponse } from "../api";
 import { getPackMeta } from "../packMeta";
 
 type WorkflowMode = "multi" | "single";
-
 interface OperationsViewProps {
   activePack: string;
   onTraceCaptured: (traceId: string | null, cacheStatus: string | null) => void;
 }
-
-const DEFAULT_STAGES = [
-  { key: "triage", label: "Triage Specialist" },
-  { key: "research", label: "Research Specialist" },
-  { key: "compliance", label: "Compliance Reviewer" },
-  { key: "action", label: "Action Executor" },
+const STAGES = [
+  { specialist: "triage_specialist", label: "Triage" },
+  { specialist: "evidence_researcher", label: "Evidence Research" },
+  { specialist: "compliance_reviewer", label: "Compliance Review" },
+  { specialist: "action_executor", label: "Human Approval & Action" },
 ];
 
-export function OperationsView({
-  activePack,
-  onTraceCaptured,
-}: OperationsViewProps) {
+export function OperationsView({ activePack, onTraceCaptured }: OperationsViewProps) {
   const [workflow, setWorkflow] = useState<WorkflowMode>("multi");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [approve, setApprove] = useState(false);
   const [strictComplete, setStrictComplete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [rejected, setRejected] = useState(false);
   const [singleResult, setSingleResult] = useState<TicketResponse | null>(null);
   const [multiResult, setMultiResult] = useState<MultiAgentResponse | null>(null);
-
+  const [submitted, setSubmitted] = useState<{ title: string; body: string; strict: boolean } | null>(null);
   const meta = getPackMeta(activePack);
+  const result = multiResult ?? singleResult;
+  const vetoed = result?.status === "blocked_by_compliance" || multiResult?.compliance.passed === false || singleResult?.compliance?.passed === false;
+  const awaiting = result?.status === "awaiting_approval";
 
-  async function execute(t: string, b: string) {
+  function clearResult() {
+    setSingleResult(null); setMultiResult(null); setSubmitted(null); setError(null); setNotice(null); setRejected(false);
+  }
+  async function execute(t: string, b: string, approve = false, digest?: string, strict = strictComplete) {
     if (!t.trim() || busy) return;
-    setBusy(true);
-    setError(null);
+    setBusy(true); setError(null); setNotice(null); setRejected(false);
+    if (!approve) { setSingleResult(null); setMultiResult(null); }
     try {
       if (workflow === "single") {
-        const env = await submitPackTicket(activePack, t.trim(), b.trim(), approve);
+        const env = await submitPackTicket(activePack, t.trim(), b.trim(), approve, digest);
         onTraceCaptured(env.traceId, env.cacheStatus);
-        setSingleResult(env.data);
-        setMultiResult(null);
+        setSingleResult(env.data); setMultiResult(null);
+        if (approve && env.data.status === "awaiting_approval") setNotice("The draft changed during review. Review the new draft before approving.");
       } else {
-        const env = await runMultiAgent(
-          t.trim(),
-          b.trim(),
-          activePack,
-          approve,
-          strictComplete,
-        );
+        const env = await runMultiAgent(t.trim(), b.trim(), activePack, approve, strict, digest);
         onTraceCaptured(env.traceId, env.cacheStatus);
-        setMultiResult(env.data);
-        setSingleResult(null);
+        setMultiResult(env.data); setSingleResult(null);
+        if (approve && env.data.status === "awaiting_approval") setNotice("The draft changed during review. Review the new draft before approving.");
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+      setSubmitted({ title: t, body: b, strict });
+    } catch (err) { setError(err instanceof Error ? err.message : "Unable to contact the backend."); }
+    finally { setBusy(false); }
   }
-
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    void execute(title, body);
+  function handleSubmit(e: FormEvent) { e.preventDefault(); void execute(title, body); }
+  function chooseWorkflow(next: WorkflowMode) {
+    if (busy || next === workflow) return;
+    setWorkflow(next); clearResult();
   }
-
-  const isVetoed =
-    multiResult !== null &&
-    (multiResult.status === "blocked_by_compliance" ||
-      multiResult.compliance?.passed === false);
-
-  return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
-      {/* Header + Workflow Toggle */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="eyebrow mb-1">Workspace / Operations</p>
-          <h1 className="text-xl font-semibold tracking-tight text-[var(--ink)]">
-            Governed Operations
-          </h1>
-          <p className="text-xs text-[var(--muted)]">
-            Separation of duties with compliance veto and explicit human approval
-            gate for <span className="font-medium text-[var(--accent)]">{meta.shortLabel}</span>.
-          </p>
-        </div>
-
-        <div className="inline-flex rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-1">
-          <button
-            type="button"
-            onClick={() => setWorkflow("multi")}
-            aria-pressed={workflow === "multi"}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-              workflow === "multi"
-                ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                : "text-[var(--muted)] hover:text-[var(--ink)]"
-            }`}
-          >
-            <GitBranch
-              className={`h-3.5 w-3.5 ${workflow === "multi" ? "text-[var(--accent)]" : ""}`}
-            />
-            <span>4-Specialist Multi-Agent</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setWorkflow("single")}
-            aria-pressed={workflow === "single"}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-              workflow === "single"
-                ? "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] shadow-xs"
-                : "text-[var(--muted)] hover:text-[var(--ink)]"
-            }`}
-          >
-            <ShieldCheck
-              className={`h-3.5 w-3.5 ${workflow === "single" ? "text-[var(--accent)]" : ""}`}
-            />
-            <span>Single Pack Agent</span>
-          </button>
-        </div>
+  function approveDraft() {
+    if (!submitted || !result?.draft_sha256 || !awaiting || vetoed || rejected) return;
+    void execute(submitted.title, submitted.body, true, result.draft_sha256, submitted.strict);
+  }
+  const compliance = multiResult?.compliance ?? singleResult?.compliance;
+  const citations = result?.citations ?? [];
+  const actionDryRun = result?.action?.dry_run === true;
+  return <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+    <div className="workspace-header flex flex-wrap items-end justify-between gap-3">
+      <div><p className="workspace-kicker">Governed workflow</p><h1 className="workspace-title">Case &amp; Claims Triage</h1>
+        <p className="workspace-description">Investigate cases, review policy evidence and approve scoped actions in {meta.shortLabel}.</p>
       </div>
-
-      {/* Incident Composer */}
-      <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-4 shadow-sm">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-[var(--muted)]">Sample incidents:</span>
-          {meta.incidents.map((inc) => (
-            <button
-              key={inc.label}
-              type="button"
-              onClick={() => {
-                setTitle(inc.title);
-                setBody(inc.body);
-              }}
-              className="rounded-full border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1 text-[11px] text-[var(--ink-2)] transition hover:border-[var(--line-strong)] hover:text-[var(--ink)]"
-            >
-              {inc.label}
-            </button>
-          ))}
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <input
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Incident / ticket title"
-            aria-label="Ticket title"
-            className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3.5 py-2 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]"
-          />
-          <textarea
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            placeholder="Incident details, customer message, or escalation context…"
-            aria-label="Ticket details"
-            rows={3}
-            className="w-full rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3.5 py-2 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]"
-          />
-
-          {/* Explicit Human Approval Gate */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3.5 py-2.5">
-            <div className="flex flex-wrap items-center gap-4">
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--ink)]">
-                <input
-                  type="checkbox"
-                  checked={approve}
-                  onChange={(e) => setApprove(e.target.checked)}
-                  className="h-4 w-4 rounded border-[var(--line)] bg-[var(--surface-2)] accent-[#1D4ED8]"
-                />
-                <UserCheck className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span className="font-medium">Human Approval Gate</span>
-                <span
-                  className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-                    approve
-                      ? "border border-amber-500/40 bg-amber-500/15 text-[var(--warning)]"
-                      : "border border-[var(--line)] bg-[var(--surface-2)] text-[var(--muted)]"
-                  }`}
-                >
-                  {approve ? "approve=true (EXECUTE)" : "approve=false (DRY-RUN DRAFT)"}
-                </span>
-              </label>
-
-              {workflow === "multi" && (
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--muted)]">
-                  <input
-                    type="checkbox"
-                    checked={strictComplete}
-                    onChange={(e) => setStrictComplete(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[#1D4ED8]"
-                  />
-                  <span>Strict completeness veto</span>
-                </label>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={busy || !title.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[var(--accent-hover)] disabled:opacity-50"
-            >
-              {busy ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Play className="h-3.5 w-3.5" />
-              )}
-              <span>{workflow === "multi" ? "Run 4-Stage Pipeline" : "Process Ticket"}</span>
-            </button>
-          </div>
-        </form>
+      <div className="flex flex-wrap gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-1">
+        <button type="button" disabled={busy} aria-pressed={workflow === "multi"} onClick={() => chooseWorkflow("multi")} className={`inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold ${workflow === "multi" ? "bg-[var(--surface)] text-[var(--accent)] shadow-sm" : "text-[var(--muted)]"}`}><GitBranch className="h-4 w-4" /> Multi-Agent</button>
+        <button type="button" disabled={busy} aria-pressed={workflow === "single"} onClick={() => chooseWorkflow("single")} className={`inline-flex items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold ${workflow === "single" ? "bg-[var(--surface)] text-[var(--accent)] shadow-sm" : "text-[var(--muted)]"}`}><ShieldCheck className="h-4 w-4" /> Single Pack Agent</button>
       </div>
-
-      {error && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-[var(--danger)]">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--danger)]" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {!multiResult && !singleResult && !error && (
-        <div className="rounded-lg border border-dashed border-[var(--line)] bg-[var(--surface)] px-6 py-8 text-center">
-          <p className="text-sm font-medium text-[var(--ink-2)]">No pipeline run yet</p>
-          <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-[var(--muted)]">
-            Pick a sample incident above or write your own, leave the approval
-            gate off for a dry-run draft, then run the pipeline. Stage results,
-            compliance vetoes, and the draft appear here.
-          </p>
-        </div>
-      )}
-
-      {/* Multi-Agent 4-Stage Pipeline View */}
-      {multiResult && (
-        <div className="space-y-4">
-          {/* Compliance Veto Callout */}
-          {isVetoed && (
-            <div className="flex items-start gap-3 rounded-lg border border-rose-500/50 bg-rose-500/12 p-4 text-[var(--danger)]">
-              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-[var(--danger)]" />
-              <div>
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--danger)]">
-                  Compliance Veto — Action Blocked
-                </h2>
-                <p className="mt-1 text-xs text-[var(--danger)]">
-                  {(multiResult.compliance?.reasons ?? []).join(" · ") ||
-                    "Compliance Reviewer blocked downstream tool execution."}
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* 4-Stage Stepper */}
-          <div className="grid gap-3 md:grid-cols-4">
-            {DEFAULT_STAGES.map((stage, idx) => {
-              const handoff =
-                multiResult.handoffs.find((h) =>
-                  h.agent.toLowerCase().includes(stage.key),
-                ) ?? multiResult.handoffs[idx];
-              const status = handoff?.status ?? "pending";
-              const blocked =
-                status.includes("block") ||
-                status.includes("veto") ||
-                status.includes("fail") ||
-                status.includes("reject");
-              const passed =
-                status.includes("ok") ||
-                status.includes("pass") ||
-                status.includes("act") ||
-                status.includes("complete") ||
-                status.includes("done");
-              return (
-                <div
-                  key={stage.key}
-                  className={`relative rounded-lg border p-3.5 ${
-                    blocked
-                      ? "border-rose-500/40 bg-rose-500/10"
-                      : passed
-                        ? "border-[var(--accent-line)] bg-[var(--surface)]"
-                        : "border-[var(--line)] bg-[var(--surface)]"
-                  }`}
-                >
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <span className="font-mono text-[10px] text-[var(--muted)]">
-                      STAGE {idx + 1}
-                    </span>
-                    {blocked ? (
-                      <XCircle className="h-4 w-4 text-[var(--danger)]" />
-                    ) : passed ? (
-                      <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
-                    ) : (
-                      <ArrowRight className="h-3.5 w-3.5 text-[var(--muted)]" />
-                    )}
-                  </div>
-                  <h3 className="text-xs font-semibold text-[var(--ink)]">
-                    {stage.label}
-                  </h3>
-                  <span
-                    className={`mt-1 inline-block rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                      blocked
-                        ? "bg-rose-500/20 text-[var(--danger)]"
-                        : passed
-                          ? "bg-[var(--success-soft)] text-[var(--success)]"
-                          : "bg-[var(--surface-2)] text-[var(--muted)]"
-                    }`}
-                  >
-                    {status}
-                  </span>
-                  {handoff?.summary && (
-                    <p className="mt-2 line-clamp-3 text-[11px] leading-relaxed text-[var(--muted)]">
-                      {handoff.summary}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Draft & Evidence Summary */}
-          <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2.5">
-              <div className="flex items-center gap-2">
-                <span
-                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                    isVetoed
-                      ? "border-rose-500/40 bg-rose-500/15 text-[var(--danger)]"
-                      : multiResult.status === "acted"
-                        ? "border-[var(--success-line)] bg-[var(--success-soft)] text-[var(--success)]"
-                        : "border-amber-500/40 bg-amber-500/15 text-[var(--warning)]"
-                  }`}
-                >
-                  {multiResult.status}
-                </span>
-                <span className="text-xs text-[var(--ink-2)]">
-                  {multiResult.category} · priority{" "}
-                  <span className="font-mono">{multiResult.priority}</span>
-                </span>
-              </div>
-              {multiResult.sources.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {multiResult.sources.map((s) => (
-                    <span
-                      key={s}
-                      className="inline-flex items-center gap-1 rounded border border-[var(--line)] bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-2)]"
-                    >
-                      <FileText className="h-2.5 w-2.5 text-[var(--accent)]" />
-                      {s}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-            <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink)]">
-              {multiResult.draft}
-            </p>
-            {multiResult.action && (
-              <div className="rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3">
-                <h4 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                  Action Payload
-                </h4>
-                <pre className="overflow-x-auto font-mono text-[11px] text-[var(--ink-2)]">
-                  {JSON.stringify(multiResult.action, null, 2)}
-                </pre>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Single Pack Agent Result */}
-      {singleResult && (
-        <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2.5">
-            <div className="flex items-center gap-2">
-              <span
-                className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-                  singleResult.status === "acted"
-                    ? "border-[var(--success-line)] bg-[var(--success-soft)] text-[var(--success)]"
-                    : singleResult.status === "no_evidence"
-                      ? "border-rose-500/40 bg-rose-500/15 text-[var(--danger)]"
-                      : "border-amber-500/40 bg-amber-500/15 text-[var(--warning)]"
-                }`}
-              >
-                {singleResult.status}
-              </span>
-              <span className="text-xs text-[var(--ink-2)]">
-                {singleResult.category} · priority{" "}
-                <span className="font-mono">{singleResult.priority}</span>
-              </span>
-            </div>
-            {singleResult.sources.length > 0 && (
-              <span className="font-mono text-[11px] text-[var(--muted)]">
-                {singleResult.sources.join(", ")}
-              </span>
-            )}
-          </div>
-          <p className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink)]">
-            {singleResult.draft}
-          </p>
-          {singleResult.steps.length > 0 && (
-            <ol className="list-inside list-decimal space-y-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 font-mono text-[11px] text-[var(--muted)]">
-              {singleResult.steps.map((s, i) => (
-                <li key={i}>{s}</li>
-              ))}
-            </ol>
-          )}
-          {singleResult.action && (
-            <pre className="overflow-x-auto rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-3 font-mono text-[11px] text-[var(--ink-2)]">
-              {JSON.stringify(singleResult.action, null, 2)}
-            </pre>
-          )}
-        </div>
-      )}
     </div>
-  );
+    <section className="workspace-card space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
+      <div className="demo-strip"><p className="workspace-kicker mb-2">Sample cases · runs a dry-run</p>
+        <div className="flex flex-wrap gap-2">{meta.incidents.map(inc => <button key={inc.label} type="button" disabled={busy} className="demo-chip" onClick={() => {
+          setTitle(inc.title); setBody(inc.body); void execute(inc.title, inc.body);
+        }}>{inc.label}</button>)}</div>
+      </div>
+      <form onSubmit={handleSubmit} className="space-y-3 border-t border-[var(--line)] pt-4">
+        <label className="block text-xs font-semibold text-[var(--ink)]">Case title
+          <input value={title} disabled={busy} onChange={e => { setTitle(e.target.value); clearResult(); }} placeholder="Enter a case title" className="mt-1.5 block w-full rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]" />
+        </label>
+        <label className="block text-xs font-semibold text-[var(--ink)]">Case details
+          <textarea value={body} disabled={busy} onChange={e => { setBody(e.target.value); clearResult(); }} placeholder="Describe the incident and relevant context…" rows={3} className="mt-1.5 block w-full rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]" />
+        </label>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          {workflow === "multi" && <label className="inline-flex items-center gap-2 text-xs text-[var(--muted)]"><input type="checkbox" disabled={busy} checked={strictComplete} onChange={e => { setStrictComplete(e.target.checked); clearResult(); }} /> Strict completeness veto</label>}
+          <button type="submit" disabled={busy || !title.trim()} className="ml-auto inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">{busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} {workflow === "multi" ? "Run 4-Stage Pipeline" : "Process Ticket"}</button>
+        </div>
+      </form>
+    </section>
+    {error && <div role="alert" className="result-banner rounded-lg border border-[var(--danger-line)] bg-[var(--danger-soft)] p-3 text-sm text-[var(--danger)]"><AlertTriangle className="h-4 w-4 shrink-0" /> {error}</div>}
+    {busy && <div role="status" className="workspace-card rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5"><div className="skeleton mb-3 h-4 w-1/3" /><div className="skeleton mb-2 h-3 w-full" /><div className="skeleton h-3 w-2/3" /><p className="mt-3 text-xs text-[var(--muted)]">Running governed workflow…</p></div>}
+    {workflow === "multi" && <section className="workspace-card rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
+      <p className="workspace-kicker mb-3">Four-stage workflow</p>
+      <div className="workflow-stepper grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {STAGES.map((stage, i) => {
+          const handoff = multiResult?.handoffs.find(h => h.specialist === stage.specialist);
+          const blocked = handoff && ["vetoed", "no_evidence", "blocked_by_compliance"].includes(handoff.outcome);
+          const pending = handoff?.outcome === "awaiting_approval";
+          return <div key={stage.specialist} className="workflow-stage rounded-lg border border-[var(--line)] p-3">
+            <div className="mb-2 flex items-center justify-between"><span className="workspace-kicker">Stage {i + 1}</span>{blocked ? <XCircle className="h-4 w-4 text-[var(--danger)]" /> : pending ? <UserCheck className="h-4 w-4 text-[var(--warning)]" /> : handoff ? <CheckCircle2 className="h-4 w-4 text-[var(--success)]" /> : null}</div>
+            <h3 className="text-sm font-semibold text-[var(--ink)]">{stage.label}</h3>
+            <p className={`mt-1 text-xs ${blocked ? "text-[var(--danger)]" : pending ? "text-[var(--warning)]" : "text-[var(--muted)]"}`}>{handoff?.outcome.replaceAll("_", " ") ?? "Pending"}</p>
+            {handoff && <details className="payload-drawer mt-2 text-xs"><summary className="cursor-pointer font-semibold text-[var(--accent)]">Inspect stage output</summary><pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all text-[var(--ink-2)]">{JSON.stringify(handoff.summary, null, 2)}</pre></details>}
+          </div>;
+        })}
+      </div>
+    </section>}
+    {notice && <p role="status" className="rounded-lg border border-[var(--warning-line)] bg-[var(--warning-soft)] p-3 text-sm text-[var(--warning)]">{notice}</p>}
+    {result && <section className="approval-gate workspace-card space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
+      <div className={`result-banner rounded-lg border p-3 ${vetoed || result.status === "no_evidence" ? "border-[var(--danger-line)] bg-[var(--danger-soft)] text-[var(--danger)]" : result.status === "acted" ? "border-[var(--success-line)] bg-[var(--success-soft)] text-[var(--success)]" : "border-[var(--warning-line)] bg-[var(--warning-soft)] text-[var(--warning)]"}`}>
+        {vetoed ? <ShieldAlert className="h-5 w-5 shrink-0" /> : <UserCheck className="h-5 w-5 shrink-0" />}
+        <div><h2 className="text-sm font-semibold">{vetoed ? "Blocked by Compliance" : result.status === "acted" ? (actionDryRun ? "Approved · simulated action" : "Approved · action processed") : rejected ? "Dry-run retained" : awaiting ? "Awaiting Human Approval" : result.status.replaceAll("_", " ")}</h2>
+          {compliance && <p className="text-xs">Compliance review {compliance.passed ? "approved" : "blocked"}{compliance.reason ? ` · ${compliance.reason}` : ""}</p>}
+        </div>
+      </div>
+      <div><p className="workspace-kicker mb-2">Drafted response</p><p className="whitespace-pre-wrap text-sm leading-7 text-[var(--ink)]">{result.draft}</p></div>
+      {result.sources.length > 0 && <div><p className="workspace-kicker mb-2">Policy sources</p><div className="flex flex-wrap gap-2">{result.sources.map(source => <span key={source} className="citation-pill inline-flex items-center gap-1"><FileText className="h-3.5 w-3.5" />{source}</span>)}</div></div>}
+      {citations.length ? <div className="space-y-2">{citations.map((c, i) => <details key={`${c.chunk_id}-${i}`} className="citation-detail rounded-lg border border-[var(--line)] p-3"><summary className="cursor-pointer text-xs font-semibold text-[var(--accent)]">[{c.number ?? i + 1}] {c.source}{typeof c.cosine === "number" ? ` · cosine ${c.cosine.toFixed(3)}` : ""}</summary><p className="mt-2 text-sm text-[var(--ink-2)]">{c.text ?? c.snippet}</p></details>)}</div> : null}
+      {awaiting && !vetoed && !rejected && <div className="flex flex-wrap items-center gap-2 border-t border-[var(--line)] pt-4">
+        <button type="button" disabled={busy || !result.draft_sha256} onClick={approveDraft} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><UserCheck className="h-4 w-4" /> Approve &amp; Execute</button>
+        <button type="button" disabled={busy} onClick={() => { setRejected(true); setSubmitted(null); setNotice("Dry-run retained. No action was approved or executed. Run a new review to approve."); }} className="rounded-lg border border-[var(--line)] px-4 py-2.5 text-sm font-semibold text-[var(--ink)]">Keep Dry-Run / Reject</button>
+        {!result.draft_sha256 && <p className="text-xs text-[var(--warning)]">This backend did not provide a draft fingerprint. Approval is unavailable.</p>}
+      </div>}
+      {result.action && <details className="payload-drawer"><summary className="cursor-pointer text-xs font-semibold text-[var(--accent)]">Inspect action payload</summary><pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all text-xs text-[var(--ink-2)]">{JSON.stringify(result.action, null, 2)}</pre></details>}
+      {singleResult?.steps.length ? <details className="payload-drawer"><summary className="cursor-pointer text-xs font-semibold text-[var(--accent)]">Inspect workflow steps</summary><ol className="mt-2 list-inside list-decimal text-xs text-[var(--ink-2)]">{singleResult.steps.map((s, i) => <li key={i}>{s}</li>)}</ol></details> : null}
+    </section>}
+  </div>;
 }

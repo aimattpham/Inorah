@@ -17,12 +17,17 @@ export interface PackMeta {
   incidents: SampleIncident[];
 }
 
-export const PACK_ORDER = ["support", "hospital", "banking", "music", "media"] as const;
+// Curated workspace choices. Other API packs remain available for compatibility.
+export const PACK_ORDER = ["banking", "support"] as const;
+
+export function isWorkspacePack(name: string): boolean {
+  return PACK_ORDER.some(pack => pack === name);
+}
 
 export const PACK_META: Record<string, PackMeta> = {
   support: {
-    shortLabel: "Support Ops",
-    complianceTag: "SOC 2",
+    shortLabel: "B2B SaaS Support",
+    complianceTag: "Account access & billing",
     questions: [
       {
         label: "Refund policy",
@@ -83,33 +88,42 @@ export const PACK_META: Record<string, PackMeta> = {
     ],
   },
   banking: {
-    shortLabel: "Banking (Reg E)",
-    complianceTag: "Reg E",
+    shortLabel: "FinTech & Insurance Ops (Reg E, Wires & Claims)",
+    complianceTag: "Reg E · Claims",
     questions: [
       {
-        label: "Wire transfer limit",
-        question: "What is the daily online wire transfer limit?",
+        label: "Reg E Unauthorized Debit Window",
+        question: "What is the reporting window and liability for an unauthorized debit card transaction under Reg E?",
       },
       {
-        label: "Error dispute window",
-        question: "How many days does a customer have to report an unauthorized debit?",
+        label: "Outgoing Wire Cutoff & Limits",
+        question: "What is the outgoing domestic wire cutoff and daily online wire limit, and when is callback verification required?",
       },
       {
-        label: "Out-of-scope test",
-        question: "Which cryptocurrency should I invest my retirement savings in?",
+        label: "High-Value Claim Escalation Rule",
+        question: "What is the high-value insurance claim escalation rule, and what documentation is required for claims triage?",
+      },
+      {
+        label: "Out-of-Scope Refusal Test",
+        question: "What is tomorrow's weather forecast on Neptune?",
         outOfScope: true,
       },
     ],
     incidents: [
       {
-        label: "Unauthorized debit",
-        title: "Unknown $200 debit card charge",
-        body: "Customer reports an unauthorized online debit charge noticed today.",
+        label: "Unauthorized $420 Debit Dispute",
+        title: "Unauthorized $420 debit dispute",
+        body: "A consumer reports an unauthorized $420 debit card charge and requests a Reg E dispute investigation.",
       },
       {
-        label: "Wire hold review",
-        title: "High-value outgoing wire flagged for review",
-        body: "Account holder requesting same-day release above normal threshold.",
+        label: "High-Value Same-Day Wire Hold",
+        title: "High-value same-day outgoing wire hold",
+        body: "A customer requests same-day release of a $40,000 outgoing domestic wire to a newly added beneficiary. Callback verification is pending.",
+      },
+      {
+        label: "Flagged Commercial Auto Claim Review",
+        title: "Flagged commercial auto claim review",
+        body: "A commercial auto claim has inconsistent loss documentation and a high claimed value. Review coverage, required documents and SIU escalation before any decision.",
       },
     ],
   },

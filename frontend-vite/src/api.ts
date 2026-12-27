@@ -35,7 +35,9 @@ export interface PackSummary {
 export interface Citation {
   source: string;
   chunk_id: string;
+  number?: number | null;
   snippet: string;
+  text?: string | null;
   cosine?: number;
   score?: number;
 }
@@ -53,11 +55,9 @@ export interface AskResponse {
 
 export interface SubQuestionResult {
   question: string;
-  status: string;
+  covered: boolean;
+  best_cosine: number;
   sources: string[];
-  answer?: string;
-  snippet?: string;
-  gap_reason?: string;
 }
 
 export interface ResearchResponse {
@@ -98,11 +98,15 @@ export interface TicketResponse {
   status: "awaiting_approval" | "acted" | "no_evidence" | string;
   action: Record<string, unknown> | null;
   steps: string[];
+  draft_sha256?: string;
+  citations?: Citation[];
+  compliance?: ComplianceReport;
 }
 
 export interface ComplianceReport {
   passed: boolean;
   reasons?: string[];
+  reason?: string;
   checks?: Record<string, unknown>;
   sources_count?: number;
   gaps_count?: number;
@@ -110,10 +114,10 @@ export interface ComplianceReport {
 }
 
 export interface AgentHandoff {
-  agent: string;
-  role?: string;
-  status: string;
-  summary?: string;
+  specialist: string;
+  allowed_tools: string[];
+  outcome: string;
+  summary: Record<string, unknown>;
   output?: Record<string, unknown>;
   sources?: string[];
   latency_ms?: number;
@@ -131,7 +135,9 @@ export interface MultiAgentResponse {
   gaps: string[];
   compliance: ComplianceReport;
   handoffs: AgentHandoff[];
+  citations?: Citation[];
   action: Record<string, unknown> | null;
+  draft_sha256?: string;
 }
 
 export interface TraceSpan {
@@ -142,6 +148,8 @@ export interface TraceSpan {
   end_ms?: number;
   duration_ms: number;
   status?: string;
+  parent_span_id?: string | null;
+  started_at?: string;
   input?: Record<string, unknown>;
   output?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
@@ -165,6 +173,8 @@ export interface RoutingResponse {
     string,
     {
       failures?: number;
+      consecutive_failures?: number;
+      cooldown_seconds_remaining?: number;
       cooldown_until?: number | null;
       in_cooldown?: boolean;
       last_error?: string;
@@ -191,6 +201,8 @@ export interface UsageResponse {
 
 export interface AuditEntry {
   seq?: number;
+  trace_id?: string | null;
+  details?: Record<string, unknown>;
   timestamp?: string;
   actor: string;
   agent: string;
@@ -276,7 +288,7 @@ async function request<T>(
     let detail = `${res.status} ${res.statusText}`;
     try {
       const json = (await res.json()) as { detail?: string };
-      if (json?.detail) detail = json.detail;
+      if (json?.detail) detail = typeof json.detail === "string" ? json.detail : JSON.stringify(json.detail);
     } catch {
       // keep HTTP status text
     }
@@ -339,11 +351,13 @@ export const submitPackTicket = (
   title: string,
   body: string,
   approve: boolean,
+  expected_draft_sha256?: string,
 ) =>
   request<TicketResponse>("POST", `/packs/${encodeURIComponent(pack)}/tickets`, {
     title,
     body,
     approve,
+    expected_draft_sha256,
     actor: "command-center",
   });
 
@@ -353,6 +367,7 @@ export const runMultiAgent = (
   pack: string | null,
   approve: boolean,
   strict_complete = false,
+  expected_draft_sha256?: string,
 ) =>
   request<MultiAgentResponse>("POST", "/agent/multi", {
     title,
@@ -360,5 +375,6 @@ export const runMultiAgent = (
     pack,
     approve,
     strict_complete,
+    expected_draft_sha256,
     actor: "command-center",
   });
