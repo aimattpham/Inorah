@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { AlertTriangle, CheckCircle2, FileText, Mic, Search, Send, ShieldAlert, Sparkles, Volume2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileText, Mic, Search, Send, ArrowUpRight, ShieldCheck, ShieldAlert, Sparkles, Volume2 } from "lucide-react";
 import { askPack, runResearch, voiceAsk, type AskResponse, type Citation, type ResearchResponse, type VoiceAskResponse } from "../api";
 import { getPackMeta } from "../packMeta";
 
@@ -44,7 +44,7 @@ function ResultCard({ entry }: { entry: CopilotEntry }) {
     setSelected(index);
     window.setTimeout(() => detailRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 0);
   }
-  return <article className="workspace-card rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
+  return <article className="workspace-card">
     <div className="mb-4">
       <p className="workspace-kicker">{entry.mode === "ask" ? "Citation RAG" : entry.mode === "research" ? "Deep research" : "Voice response"}</p>
       <h2 className="mt-1 text-base font-semibold text-[var(--ink)]">{entry.question}</h2>
@@ -116,26 +116,27 @@ export function CopilotView({ activePack, onTraceCaptured }: CopilotViewProps) {
     } finally { setBusy(false); }
   }
   function handleSubmit(e: FormEvent) { e.preventDefault(); void submitQuestion(input); }
-  return <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+  return <div className="mx-auto flex w-full max-w-6xl flex-col gap-5">
     <div className="workspace-header flex flex-wrap items-end justify-between gap-3">
       <div><p className="workspace-kicker">Policy intelligence</p><h1 className="workspace-title">Policy Copilot</h1>
         <p className="workspace-description">Ask questions against {meta.shortLabel} with evidence and explicit refusal when policy coverage is missing.</p></div>
-      <div className="flex flex-wrap gap-1 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] p-1">
+      <div className="segmented" role="group" aria-label="Copilot mode">
         {([{ id: "ask", label: "Citation RAG", icon: Search }, { id: "research", label: "Deep Research", icon: Sparkles }, { id: "voice", label: "Voice Ask", icon: Mic }] as const).map(({ id, label, icon: Icon }) =>
-          <button key={id} type="button" disabled={busy} aria-pressed={mode === id} onClick={() => setMode(id)} className={`inline-flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold ${mode === id ? "bg-[var(--surface)] text-[var(--accent)] shadow-sm" : "text-[var(--muted)]"}`}><Icon className="h-4 w-4" />{label}</button>)}
+          <button key={id} type="button" disabled={busy} aria-pressed={mode === id} onClick={() => setMode(id)}><Icon className="h-4 w-4" />{label}</button>)}
       </div>
     </div>
-    <section className="workspace-card space-y-4 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5">
-      <div className="demo-strip"><p className="workspace-kicker mb-2">Explore sample questions</p>
-        <div className="flex flex-wrap gap-2">{meta.questions.map(q => <button key={q.label} type="button" disabled={busy} onClick={() => void submitQuestion(q.question)} className={`demo-chip ${q.outOfScope ? "text-[var(--danger)]" : ""}`}>{q.outOfScope && <AlertTriangle className="h-3.5 w-3.5" />}{q.label}</button>)}</div>
+    <section className="workspace-card space-y-4">
+      <div>
+        <div className="panel-heading"><div><p className="workspace-kicker">Guided evaluation</p><h2>Sample policy questions</h2></div><span className="context-pill"><ShieldCheck className="h-3.5 w-3.5" />{meta.complianceTag}</span></div>
+        <div className="sample-grid">{meta.questions.map(q => <button key={q.label} type="button" disabled={busy} onClick={() => void submitQuestion(q.question)} className={`sample-card ${q.outOfScope ? "sample-danger" : ""}`}><span>{q.outOfScope ? <AlertTriangle className="h-4 w-4" /> : <FileText className="h-4 w-4" />}{q.label}</span><ArrowUpRight className="h-4 w-4 shrink-0" /></button>)}</div>
       </div>
       <form onSubmit={handleSubmit} className="flex flex-wrap gap-2 border-t border-[var(--line)] pt-4">
-        <input value={input} onChange={e => setInput(e.target.value)} aria-label="Question" placeholder={mode === "voice" ? "Enter a transcript for spoken output…" : "Ask a policy question…"} className="min-w-0 flex-1 basis-56 rounded-lg border border-[var(--line)] bg-[var(--surface-2)] px-3 py-2.5 text-sm text-[var(--ink)] outline-none focus:border-[var(--accent)]" />
-        <button type="submit" disabled={busy || !input.trim()} className="inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"><Send className="h-4 w-4" />{mode === "ask" ? "Ask" : mode === "research" ? "Research" : "Speak"}</button>
+        <input value={input} onChange={e => setInput(e.target.value)} aria-label="Question" placeholder={mode === "voice" ? "Enter a transcript for spoken output…" : "Ask a policy question…"} className="field composer-field min-w-0 flex-1 basis-56" />
+        <button type="submit" disabled={busy || !input.trim()} className="primary-control"><Send className="h-4 w-4" />{mode === "ask" ? "Ask" : mode === "research" ? "Research" : "Speak"}</button>
       </form>
     </section>
-    {busy && <div role="status" className="workspace-card rounded-xl border border-[var(--line)] bg-[var(--surface)] p-5"><div className="skeleton mb-3 h-4 w-1/3" /><div className="skeleton mb-2 h-3 w-full" /><div className="skeleton h-3 w-2/3" /><p className="mt-3 text-xs text-[var(--muted)]">Retrieving policy evidence…</p></div>}
-    {!busy && entries.length === 0 && <div className="rounded-xl border border-dashed border-[var(--line)] p-8 text-center text-sm text-[var(--muted)]"><FileText className="mx-auto mb-2 h-5 w-5" />Select a sample or ask your own policy question.</div>}
+    {busy && <div role="status" className="workspace-card"><div className="skeleton mb-3 h-4 w-1/3" /><div className="skeleton mb-2 h-3 w-full" /><div className="skeleton h-3 w-2/3" /><p className="mt-3 text-xs text-[var(--muted)]">Retrieving policy evidence…</p></div>}
+    {!busy && entries.length === 0 && <div className="empty-state"><div className="empty-icon"><FileText className="h-5 w-5" /></div><h2>No answer yet</h2><p>Select a sample or ask your own policy question. Answers show citations, provider and latency; unsupported questions are refused explicitly.</p></div>}
     {entries.map(entry => <ResultCard key={entry.id} entry={entry} />)}
   </div>;
 }

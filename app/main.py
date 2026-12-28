@@ -50,6 +50,9 @@ from app.retrieval.store import InMemoryStore, PostgresStore
 from app.security import make_api_key_dependency
 from app.tools import DEFAULT_AGENT_SCOPES, ToolPermissionError, policy_for_agent
 from app.voice import VoiceInputError, VoiceSession
+from app.workbench.engine import WorkbenchEngine
+from app.workbench.router import create_workbench_router
+from app.workbench.store import WorkbenchStore
 
 log = get_logger(__name__)
 
@@ -174,7 +177,8 @@ class PackTicketRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 def create_app(settings: Settings | None = None,
-               store=None, embedder=None) -> FastAPI:
+               store=None, embedder=None,
+               workbench_db_path: str | Path | None = None) -> FastAPI:
     setup_logging()
     settings = settings or Settings.from_env()
 
@@ -262,8 +266,13 @@ def create_app(settings: Settings | None = None,
                  settings.llm_provider, chunk_count)
         yield
 
-    app = FastAPI(title="Inorah — Enterprise AI Governance & Command Center",
-                  version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="Inorah — AI Engineering Workbench",
+                  version="2.0.0", lifespan=lifespan)
+    workbench_store = WorkbenchStore(db_path=workbench_db_path)
+    workbench_engine = WorkbenchEngine(workbench_store)
+    app.state.workbench_store = workbench_store
+    app.state.workbench_engine = workbench_engine
+    app.include_router(create_workbench_router(workbench_engine))
     app.add_middleware(RateLimitMiddleware,
                        limit_per_min=settings.rate_limit_per_min)
     # Allow desktop dev servers, LAN iOS/Android devices, and Capacitor native shells.

@@ -229,3 +229,9 @@ INORAH_TEST_DATABASE_URL="postgresql+psycopg://inorah:inorah@localhost:5433/inor
 - Hybrid ranking fuses vector + BM25 over chunks loaded from the store in Python, which is fast and exact at knowledge-base scale (tens to low thousands of chunks); `db/init.sql` documents moving the cosine leg to a `pgvector` HNSW index for large corpora.
 - Rate limiting, response caching, usage counters, router cooldowns, and the built-in trace ring buffer are per-process in-memory structures; horizontally scaled deployments move those to Redis and external Langfuse while anchoring the JSONL audit chain head in write-once storage.
 - Domain pack policies (`hospital`, `banking`, `music`, `media`) are realistic reference SOPs for demonstrating governed retrieval and scoped tool execution, not legal, clinical, or financial compliance advice.
+## Production AI Engineering & Architecture
+
+- **AI Execution Harness (`app/core/ai_harness.py`, `prompts/registry.yaml`)**: Versioned prompt registry with SHA-256 fingerprints and XML injection boundaries, LRU cosine semantic cache, per-actor USD token budget guardrails, and bounded retry/timeout/tool-call execution (`tests/test_ai_harness.py`).
+- **Evaluation & CI Regression Gates (`evals/`, `.github/workflows/ci.yml`)**: Automated retrieval + DeepEval golden benchmarks (`Recall@k`, `MRR`, `NDCG`) gated on every PR.
+- **Infrastructure & GPU Serving (`infra/terraform/`, `k8s/`, `infra/vllm/`)**: AWS ECS Fargate Terraform IaC, Kubernetes manifests with Kustomize, and vLLM OpenAI-compatible GPU serving with prefix caching.
+- **E2E & Architecture (`e2e/`, `docs/ADR.md`, `alembic/`)**: Playwright smoke tests, Alembic schema migrations, and Architecture Decision Records.

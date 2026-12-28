@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ShieldCheck, ShieldAlert, RefreshCw, ExternalLink, Search, BarChart3, Wrench } from "lucide-react";
+import { ShieldCheck, ShieldAlert, RefreshCw, ExternalLink, Search, BarChart3, Wrench, Database, Link2, Gauge } from "lucide-react";
 import { getAudit, getEvals, getTools, getTrace, verifyAudit, type AuditEntry, type AuditVerifyResponse, type EvalRunSummary, type ToolsResponse, type TraceDetail } from "../api";
 import { TraceWaterfall } from "./TraceWaterfall";
 
@@ -89,6 +89,12 @@ export function GovernanceView({ onVerifyChanged, onTraceSelect }: GovernanceVie
       <p className="workspace-description">Inspect governed actions, policy controls and evaluation results.</p></div>
       <button className="secondary-control" type="button" disabled={loading} onClick={() => void load()}><RefreshCw size={15} />{loading ? "Refreshing…" : "Refresh data"}</button>
     </header>
+    <div className="kpi-strip" aria-label="Governance summary">
+      <div className="kpi kpi-navy"><div className="kpi-top"><span className="kpi-label">Ledger entries</span><span className="kpi-icon"><Database size={15} /></span></div><div className="kpi-value">{total.toLocaleString()}</div><div className="kpi-sub">{entries.length} loaded for review</div></div>
+      <div className="kpi kpi-green"><div className="kpi-top"><span className="kpi-label">Chain integrity</span><span className="kpi-icon"><Link2 size={15} /></span></div><div className="kpi-value">{verify ? (verify.valid ? "Verified" : "Failed") : "—"}</div><div className="kpi-sub">{verify ? <span className={verify.valid ? "ok" : "bad"}>{(verify.entries ?? verify.checked ?? 0).toLocaleString()} entries checked</span> : "Awaiting verification"}</div></div>
+      <div className="kpi kpi-blue"><div className="kpi-top"><span className="kpi-label">Registered tools</span><span className="kpi-icon"><Wrench size={15} /></span></div><div className="kpi-value">{tools ? tools.tools.length : "—"}</div><div className="kpi-sub">{tools ? `${tools.tools.filter(t => t.mutating).length} mutating · scoped by allowlist` : "Loading policies"}</div></div>
+      <div className="kpi kpi-amber"><div className="kpi-top"><span className="kpi-label">Evaluation gates</span><span className="kpi-icon"><Gauge size={15} /></span></div><div className="kpi-value">{runs.length ? `${runs.filter(r => r.gate_pass).length}/${runs.length}` : "—"}</div><div className="kpi-sub">{runs.length ? "saved runs passing" : "No saved runs"}</div></div>
+    </div>
     <section className="workspace-card governance-panel">
       <div className="panel-heading"><div><p className="workspace-kicker">Integrity</p><h2>SHA-256 audit ledger</h2></div>
         <button className="primary-control" type="button" disabled={verifying} onClick={() => void runVerify()}><ShieldCheck size={15} />{verifying ? "Verifying…" : "Verify SHA-256 audit chain"}</button>

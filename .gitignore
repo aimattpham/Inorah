@@ -23,3 +23,6 @@ dist/
 *.sqlite
 *.db
 .DS_Store
+.app_window_profile/
+.inorah_logs/
+data/inorah_workbench.db*
